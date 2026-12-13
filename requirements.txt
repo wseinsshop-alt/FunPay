@@ -1,0 +1,6 @@
+beautifulsoup4==4.15.0
+lxml==6.2.1
+pyTelegramBotAPI==4.38.0
+requests==2.34.2
+requests-toolbelt==1.0.0
+urllib3>=2.6,<3

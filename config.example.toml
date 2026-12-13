@@ -1,0 +1,28 @@
+owner = 0
+token = ""
+golden_key = ""
+user_agent = ""
+interval = 60
+# ID игр, не лотов. Пустой список отключает поднятие.
+categories = []
+
+# Одна строка склада = одна единица товара
+# [products.pass]
+# title = "Абонемент на 30 дней"
+# section = 123
+# low = 3
+
+# Указывайте только проверенные HTTPS API с совместимым протоколом.
+# [panels.partner]
+# url = "https://example.org/api/v2"
+# key = ""
+
+# [products.service]
+# title = "Пакет услуг"
+# section = 456
+# panel = "partner"
+# service = 17
+# units = 100
+# limit = 500
+# field = "player"
+# hosts = ["example.org"]

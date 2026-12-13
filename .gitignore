@@ -1,0 +1,10 @@
+.venv/
+.vendor/
+config.toml
+data/
+.env*
+*.db*
+*.sqlite*
+__pycache__/
+.pytest_cache/
+.ruff_cache/

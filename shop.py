@@ -1,0 +1,283 @@
+import sqlite3
+import time
+from contextlib import contextmanager
+
+import requests
+
+from settings import positive, valid_url
+
+
+def now():
+    return int(time.time())
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.tx() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS stock(id INTEGER PRIMARY KEY, sku TEXT, code TEXT UNIQUE, sale TEXT);
+            CREATE INDEX IF NOT EXISTS available ON stock(sku,sale);
+            CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, title TEXT, buyer INTEGER, state TEXT,
+                sku TEXT, external TEXT, provider TEXT, created INTEGER, price REAL, currency TEXT, note TEXT DEFAULT '');
+            CREATE TABLE IF NOT EXISTS boosts(game INTEGER PRIMARY KEY, due INTEGER, note TEXT);
+            """)
+
+    @contextmanager
+    def tx(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        finally:
+            db.close()
+
+    def rows(self, sql, *params):
+        with self.tx() as db:
+            return db.execute(sql, params).fetchall()
+
+    def get(self, k, default=""):
+        r = self.rows("SELECT v FROM meta WHERE k=?", k)
+        return r[0][0] if r else default
+
+    def set(self, k, v):
+        self.rows("INSERT OR REPLACE INTO meta VALUES(?,?)", k, str(v))
+
+    def add(self, sku, lines):
+        codes = [s.strip() for s in lines if s.strip()]
+        if any(len(s) > 500 for s in codes):
+            raise ValueError
+        with self.tx() as db:
+            return db.executemany(
+                "INSERT OR IGNORE INTO stock(sku,code) VALUES(?,?)",
+                [(sku, s) for s in codes],
+            ).rowcount
+
+    def count(self, sku):
+        return self.rows(
+            "SELECT count(*) FROM stock WHERE sku=? AND sale IS NULL", sku
+        )[0][0]
+
+    def ingest(self, sales, account):
+        with self.tx() as db:
+            bound = db.execute("SELECT v FROM meta WHERE k='account'").fetchone()
+            if bound and bound[0] != str(account):
+                raise ValueError("wrong account")
+            for s in sales:
+                if s.status.name == "PAID":
+                    db.execute(
+                        """INSERT OR IGNORE INTO sales(id,title,buyer,state,created,price,currency)
+                    VALUES(?,?,?,?,?,?,?)""",
+                        (
+                            s.id,
+                            s.description,
+                            s.buyer_id,
+                            "new" if bound else "old",
+                            now(),
+                            s.price,
+                            s.currency.name,
+                        ),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE sales SET state='stop',note=? WHERE id=? AND state IN ('new','empty','review')",
+                        (s.status.name, s.id),
+                    )
+            db.execute(
+                "INSERT OR IGNORE INTO meta VALUES('account',?)", (str(account),)
+            )
+
+    def reserve(self, oid, sku, qty, panel):
+        # Commit before the first irreversible request. Never recycle uncertain deliveries.
+        with self.tx() as db:
+            if not db.execute("SELECT 1 FROM meta WHERE k='run' AND v='1'").fetchone():
+                return None
+            if not db.execute(
+                "UPDATE sales SET state='sending',sku=?,provider=?,note='' WHERE id=? AND state='new'",
+                (sku, panel, oid),
+            ).rowcount:
+                return None
+            if panel:
+                return []
+            rows = db.execute(
+                "SELECT id,code FROM stock WHERE sku=? AND sale IS NULL ORDER BY id LIMIT ?",
+                (sku, qty),
+            ).fetchall()
+            if len(rows) < qty:
+                db.execute(
+                    "UPDATE sales SET state='empty',note=? WHERE id=?",
+                    (f"Нужно {qty} шт.", oid),
+                )
+                return None
+            db.executemany(
+                "UPDATE stock SET sale=? WHERE id=?", [(oid, r["id"]) for r in rows]
+            )
+            return [r["code"] for r in rows]
+
+
+def api(panel, action, **kw):
+    r = requests.post(
+        panel["url"],
+        data=dict(key=panel["key"], action=action, **kw),
+        timeout=15,
+        allow_redirects=False,
+    )
+    if r.status_code != 200:
+        raise ValueError("http")
+    data = r.json()
+    if not isinstance(data, dict) or "error" in data:
+        raise ValueError("panel")
+    return data
+
+
+class Worker:
+    def __init__(self, c, store, notify):
+        self.c, self.db, self.notify = c, store, notify
+        self.fp = None
+
+    def finish(self, oid, state, note="", external=None):
+        self.db.rows(
+            "UPDATE sales SET state=?,note=?,external=coalesce(?,external) WHERE id=?",
+            state,
+            note,
+            external,
+            oid,
+        )
+        self.notify(oid)
+
+    def deliver(self, row):
+        oid = row["id"]
+        order = self.fp.get_order(oid)
+        if order.status.name != "PAID" or order.order_secrets:
+            return self.finish(oid, "stop", "Проверьте статус или выдачу FunPay")
+        if (
+            order.id != oid
+            or order.seller_id != self.fp.id
+            or order.buyer_id != row["buyer"]
+            or order.chat_id
+            != "users-" + "-".join(map(str, sorted((order.seller_id, order.buyer_id))))
+        ):
+            return self.finish(oid, "review", "Не совпадают данные заказа")
+        qty = order.amount
+        match = [
+            (k, p)
+            for k, p in self.c["products"].items()
+            if order.subcategory
+            and order.subcategory.type.name == "COMMON"
+            and p["section"] == order.subcategory.id
+            and p["title"].strip() == (order.short_description or "").strip()
+        ]
+        if len(match) != 1 or not positive(qty):
+            return self.finish(oid, "review", "Проверьте правило и количество")
+        sku, p = match[0]
+        panel = p.get("panel")
+        if panel:
+            target = (
+                order.player
+                if p["field"] == "player"
+                else order.get_field_value_any(p["field"])
+            )
+            if not valid_url(target, p["hosts"]) or qty * p["units"] > p["limit"]:
+                return self.finish(oid, "review", "Проверьте ссылку и лимит")
+        elif qty > 5:
+            return self.finish(oid, "review", "Более 5 единиц")
+        codes = self.db.reserve(oid, sku, qty, panel)
+        if codes is None:
+            self.notify(oid)
+            return
+        try:
+            if panel:
+                result = api(
+                    self.c["panels"][panel],
+                    "add",
+                    service=p["service"],
+                    link=target,
+                    quantity=qty * p["units"],
+                )
+                external = str(result["order"])
+                if not external.isdecimal() or int(external) <= 0:
+                    raise ValueError
+                state = "panel"
+            else:
+                sent = self.fp.send_message(
+                    order.chat_id,
+                    f"Заказ #{oid} • Спасибо за покупку!\n" + "\n".join(codes),
+                    interlocutor_id=order.buyer_id,
+                )
+                if not sent.id or not all(code in (sent.text or "") for code in codes):
+                    raise ValueError
+                state, external = "done", None
+        except Exception:
+            return self.finish(oid, "unknown", "Проверьте историю вручную")
+        self.finish(oid, state, external=external)
+
+    def track(self, r):
+        result = api(self.c["panels"][r["provider"]], "status", order=r["external"])
+        status = result["status"].lower()
+        if status == "completed":
+            self.finish(r["id"], "done", "Панель завершила заказ")
+        elif status in (
+            "partial",
+            "canceled",
+            "cancelled",
+            "refunded",
+            "failed",
+            "error",
+        ):
+            self.finish(r["id"], "unknown", status)
+
+    def boost(self, game):
+        try:
+            delay = self.fp.raise_lots(game)
+            note = "Поднято"
+        except Exception as exc:
+            delay = getattr(exc, "wait_time", None)
+            note = "Ожидание" if delay else "Ошибка"
+        self.db.rows(
+            "INSERT OR REPLACE INTO boosts VALUES(?,?,?)",
+            game,
+            now() + max(60, int(delay or 7200)) + 5,
+            note,
+        )
+
+    def sync(self):
+        sales = []
+        cursor = None
+        for _ in range(20):
+            cursor, page, *_ = self.fp.get_sales(start_from=cursor, state="paid")
+            sales.extend(page)
+            if not cursor or not page:
+                break
+        else:
+            raise RuntimeError("pagination")
+        self.db.ingest(sales, self.fp.id)
+        self.db.set("sync", now())
+        if self.db.get("run") != "1":
+            return
+        for r in self.db.rows(
+            "SELECT * FROM sales WHERE state='new' ORDER BY rowid LIMIT 20"
+        ):
+            try:
+                self.deliver(r)
+            except Exception:
+                self.db.rows(
+                    """UPDATE sales SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'review' END,
+                    note='Ошибка обработки заказа' WHERE id=? AND state IN ('sending','new')""",
+                    r["id"],
+                )
+                self.notify(r["id"])
+        for r in self.db.rows("SELECT * FROM sales WHERE state='panel'"):
+            try:
+                self.track(r)
+            except Exception:
+                self.db.rows(
+                    "UPDATE sales SET note='Статус недоступен' WHERE id=?", r["id"]
+                )
+        for game in self.c["categories"]:
+            if self.db.get("run") == "1" and not self.db.rows(
+                "SELECT 1 FROM boosts WHERE game=? AND due>?", game, now()
+            ):
+                self.boost(game)

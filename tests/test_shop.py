@@ -1,0 +1,233 @@
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace as Obj
+from unittest.mock import Mock
+
+import pytest
+import telebot
+from FunPayAPI import Account, enums
+
+from dashboard import Dashboard, allowed
+from settings import valid_url
+from shop import Store, Worker
+
+
+@pytest.fixture
+def w(tmp_path):
+    db = Store(tmp_path / "db")
+    c = dict(
+        owner=77,
+        interval=60,
+        categories=[1],
+        products={"test": dict(title="Pass", section=4)},
+        panels={},
+    )
+    w = Worker(c, db, Mock())
+    fp = w.fp = Mock(id=42)
+    fp.raise_lots.return_value = 900
+    fp.get_sales.return_value = (
+        None,
+        [
+            Obj(
+                id="ABC",
+                description="<Pass>",
+                status=enums.OrderStatuses.PAID,
+                buyer_id=10,
+                price=99,
+                currency=enums.Currency.RUB,
+            )
+        ],
+    )
+    fp.get_order.return_value = Obj(
+        id="ABC",
+        status=enums.OrderStatuses.PAID,
+        buyer_id=10,
+        seller_id=42,
+        chat_id="users-10-42",
+        amount=1,
+        order_secrets=[],
+        subcategory=Obj(id=4, type=enums.SubCategoryTypes.COMMON),
+        short_description="Pass",
+    )
+    fp.send_message.side_effect = lambda chat, text, **kw: Obj(id=32, text=text)
+    db.ingest([], 42)
+    db.set("run", 1)
+    db.add("test", ["key1", "key1", "key2"])
+    return w
+
+
+def state(w):
+    return w.db.rows("SELECT state FROM sales")[0][0]
+
+
+def test_baseline(w):
+    w.db.rows('DELETE FROM meta WHERE k="account"')
+    w.sync()
+    w.sync()
+    assert state(w) == "old"
+    w.fp.send_message.assert_not_called()
+    with pytest.raises(ValueError):
+        w.db.ingest([], 3)
+
+
+def test_once(w):
+    w.fp.get_order.return_value.amount = 2
+    w.sync()
+    w.sync()
+    assert state(w) == "done"
+    assert w.db.count("test") == 0
+    w.fp.send_message.assert_called_once()
+    assert "key1\nkey2" in w.fp.send_message.call_args.args[1]
+    w.fp.raise_lots.assert_called_once_with(1)
+    assert w.db.add("test", ["key1"]) == 0
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("seller_id", 5),
+        ("buyer_id", 22),
+        ("chat_id", "users-1-2"),
+        ("amount", None),
+        ("amount", 0),
+        ("amount", 1.2),
+        ("short_description", "Pass 2"),
+        ("status", enums.OrderStatuses.REFUNDED),
+        ("order_secrets", ["issued"]),
+    ],
+)
+def test_reject(w, field, value):
+    setattr(w.fp.get_order.return_value, field, value)
+    w.sync()
+    assert state(w) in ("review", "stop")
+    assert w.db.count("test") == 2
+    w.fp.send_message.assert_not_called()
+
+
+def test_pause_shortage(w):
+    w.db.set("run", 0)
+    w.sync()
+    assert state(w) == "new"
+    w.fp.raise_lots.assert_not_called()
+    w.db.set("run", 1)
+    w.fp.get_order.return_value.amount = 3
+    w.sync()
+    assert state(w) == "empty"
+    assert w.db.count("test") == 2
+
+
+@pytest.mark.parametrize("error", [TimeoutError, lambda *a, **kw: Obj(id=0)])
+def test_ambiguous(w, error):
+    w.fp.send_message.side_effect = error
+    w.sync()
+    w.sync()
+    assert state(w) == "unknown"
+    assert w.db.count("test") == 1
+    w.fp.send_message.assert_called_once()
+
+
+def test_parallel(w):
+    w.db.ingest(w.fp.get_sales.return_value[1], 42)
+    with ThreadPoolExecutor(4) as pool:
+        results = list(
+            pool.map(lambda _: w.db.reserve("ABC", "test", 1, None), range(8))
+        )
+    assert results.count(["key1"]) == 1
+
+
+def test_supplier(w, monkeypatch):
+    w.c["panels"]["a"] = dict(url="https://panel.example/api/v2", key="test")
+    w.c["products"]["test"].update(
+        panel="a",
+        service=2,
+        units=10,
+        limit=20,
+        field="player",
+        hosts=["target.example"],
+    )
+    w.fp.get_order.return_value.player = "https://target.example/page"
+    post = Mock()
+    post.return_value.status_code = 200
+    post.return_value.json.side_effect = [
+        {"order": 123},
+        {"status": "Pending"},
+        {"status": "Completed"},
+    ]
+    monkeypatch.setattr("requests.post", post)
+    w.sync()
+    assert state(w) == "panel"
+    w.sync()
+    assert state(w) == "done"
+    assert [c.kwargs["data"]["action"] for c in post.call_args_list] == [
+        "add",
+        "status",
+        "status",
+    ]
+    assert post.call_args_list[0].kwargs["data"]["quantity"] == 10
+    assert w.db.count("test") == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://a",
+        "https://a.fake",
+        "https://a@b",
+        "https://b@a",
+        "https://a:444",
+        "https://a x",
+        None,
+    ],
+)
+def test_urls(url):
+    assert not valid_url(url, ["a"])
+
+
+def test_ui(w):
+    assert not allowed(77, Obj(type="group", id=77), Obj(id=77))
+    assert not allowed(77, Obj(type="private", id=77), Obj(id=88))
+    w.sync()
+    ui = Dashboard(w.c, w.db, telebot.TeleBot("1234:" + "A" * 35, threaded=False))
+    for page in (
+        "home",
+        "stock",
+        "lots",
+        "orders",
+        "stats",
+        "attention",
+        "sale:ABC",
+        "panels",
+        "confirm",
+        "boost",
+        "off",
+        "on",
+    ):
+        text, kb = ui.page(page)
+        assert kb.to_json() and "key1" not in text and "<Pass>" not in text
+    assert w.db.get("run") == "1"
+
+
+def test_client_contract():
+    fp = Account("test", locale="ru", max_retries=0, wait_on_429=False)
+    fp.get_subcategory = Mock(return_value=None)
+    raw = dict(
+        order_uid="A",
+        section=dict(local_id=4, type_id="lot"),
+        buyer=dict(user_id=10),
+        seller=dict(user_id=42),
+        currency="RUB",
+        amount="200",
+        status="paid",
+        chat=dict(node_name="users-10-42"),
+        type_data=dict(
+            amount="2",
+            fields=dict(
+                summary=dict(name="Title", field_type_id=1, value={"ru": "Pass"})
+            ),
+        ),
+    )
+    order = fp._Account__parse_order(raw, "ru")
+    assert (
+        order.amount == 2
+        and order.short_description == "Pass"
+        and order.status.name == "PAID"
+    )

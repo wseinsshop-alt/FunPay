@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import requests
 
+import kosell
 from settings import positive, valid_url
 
 
@@ -174,7 +175,10 @@ class Worker:
             return self.finish(oid, "review", "Проверьте правило и количество")
         sku, p = match[0]
         panel = p.get("panel")
-        if panel:
+        if panel == "kosell":
+            if qty * p["hours"] > p["limit"]:
+                return self.finish(oid, "review", "Превышен лимит часов")
+        elif panel:
             target = (
                 order.player
                 if p["field"] == "player"
@@ -189,7 +193,10 @@ class Worker:
             self.notify(oid)
             return
         try:
-            if panel:
+            if panel == "kosell":
+                external = kosell.rent(self.c["panels"][panel], p, qty, oid)
+                state = "panel"
+            elif panel:
                 result = api(
                     self.c["panels"][panel],
                     "add",
@@ -214,7 +221,43 @@ class Worker:
             return self.finish(oid, "unknown", "Проверьте историю вручную")
         self.finish(oid, state, external=external)
 
+    def rental(self, r):
+        oid = r["id"]
+        try:
+            credentials = kosell.delivery(self.c["panels"]["kosell"], r["external"])
+            if credentials is None:
+                return
+            order = self.fp.get_order(oid)
+            chat = "users-" + "-".join(map(str, sorted((self.fp.id, r["buyer"]))))
+            if (
+                order.id != oid
+                or order.status.name != "PAID"
+                or order.order_secrets
+                or order.seller_id != self.fp.id
+                or order.buyer_id != r["buyer"]
+                or order.chat_id != chat
+            ):
+                raise ValueError("order changed")
+            with self.db.tx() as db:
+                if not db.execute(
+                    "UPDATE sales SET state='sending' WHERE id=? AND state='panel' AND EXISTS (SELECT 1 FROM meta WHERE k='run' AND v='1')",
+                    (oid,),
+                ).rowcount:
+                    return
+            sent = self.fp.send_message(
+                chat,
+                f"Заказ #{oid} • Аренда готова\nЛогин: {credentials[0]}\nПароль: {credentials[1]}",
+                interlocutor_id=r["buyer"],
+            )
+            if not sent.id or not all(x in (sent.text or "") for x in credentials):
+                raise ValueError("delivery")
+        except Exception:
+            return self.finish(oid, "unknown", "Проверьте аренду и чат")
+        self.finish(oid, "done", "Аренда выдана")
+
     def track(self, r):
+        if r["provider"] == "kosell":
+            return self.rental(r)
         result = api(self.c["panels"][r["provider"]], "status", order=r["external"])
         status = result["status"].lower()
         if status == "completed":

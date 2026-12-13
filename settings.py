@@ -40,7 +40,11 @@ def read(path):
         or not all(positive(i) for i in c["categories"])
     ):
         raise ValueError("schedule")
-    for p in c.setdefault("panels", {}).values():
+    for name, p in c.setdefault("panels", {}).items():
+        if not re.fullmatch("[a-zA-Z0-9_-]{1,24}", name) or not p["key"].strip():
+            raise ValueError("provider")
+        if name == "kosell":
+            continue
         if not valid_url(p["url"]) or not p["key"].strip():
             raise ValueError("panel")
     seen = set()
@@ -55,6 +59,18 @@ def read(path):
         ):
             raise ValueError("product")
         seen.add(pair)
+        if p.get("panel") == "kosell":
+            if (
+                "kosell" not in c["panels"]
+                or not all(
+                    positive(p[k])
+                    for k in ("product_id", "hours", "limit", "max_price")
+                )
+                or not p["hours"] <= p["limit"] <= 8760
+                or p["currency"] not in ("RUB", "USD")
+            ):
+                raise ValueError("rental")
+            continue
         if "panel" in p:
             if (
                 p["panel"] not in c["panels"]

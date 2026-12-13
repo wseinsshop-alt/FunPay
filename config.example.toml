@@ -26,3 +26,16 @@ categories = []
 # limit = 500
 # field = "player"
 # hosts = ["example.org"]
+
+# [panels.kosell]
+# key = ""
+
+# [products.rental]
+# title = "Аренда на 2 часа"
+# section = 123
+# panel = "kosell"
+# product_id = 42
+# hours = 2
+# limit = 6
+# currency = "RUB"
+# max_price = 120

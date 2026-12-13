@@ -231,3 +231,30 @@ def test_client_contract():
         and order.short_description == "Pass"
         and order.status.name == "PAID"
     )
+
+
+def test_kosell(w, monkeypatch):
+    w.c["panels"]["kosell"] = {"key": "fake"}
+    w.c["products"]["test"].update(
+        panel="kosell", product_id=7, hours=2, limit=4, currency="RUB", max_price=100
+    )
+    req = Mock()
+    req.return_value.status_code = 200
+    req.return_value.json.side_effect = [
+        dict(rental_uid="test", product_id=7, duration_hours=2),
+        dict(rental_uid="test", state="checking", refunded=False),
+        dict(rental_uid="test", state="ready", refunded=False),
+        dict(steam_login="demo", steam_password="temp-fake"),
+    ]
+    monkeypatch.setattr("requests.request", req)
+    w.sync()
+    assert state(w) == "panel"
+    w.fp.send_message.assert_not_called()
+    w.sync()
+    w.sync()
+    assert state(w) == "done"
+    assert req.call_args_list[0].kwargs["headers"]["Idempotency-Key"] == "funpay-ABC"
+    assert req.call_args_list[0].kwargs["json"]["max_price"] == 100
+    assert req.call_count == 4
+    w.fp.send_message.assert_called_once()
+    assert "temp-fake" not in str(dict(w.db.rows("SELECT * FROM sales")[0]))

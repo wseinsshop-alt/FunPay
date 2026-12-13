@@ -4,6 +4,7 @@ from html import escape
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import kosell
 from shop import api, now
 
 LABELS = dict(
@@ -211,6 +212,23 @@ class Dashboard:
             text = "<b>🔌  Поставщики</b>\nБаланс по запросу"
             for name in self.c["panels"]:
                 row(btn(name, "balance:" + name))
+        elif action == "balance" and arg == "kosell":
+            panel = self.c["panels"][arg]
+            data = kosell.call(panel, "account/balance")
+            text = f"<b>KOSell  /  Кошельки</b>\n{escape(str(data['balance_rub']))} RUB   ·   {escape(str(data['balance_usd']))} USD"
+            row(btn("Игры и наличие", "games:0"))
+        elif action == "games":
+            offset = int(arg)
+            games = kosell.call(
+                self.c["panels"]["kosell"], "rental/products?currency=RUB"
+            )
+            text = "<b>KOSell  /  Каталог</b>"
+            for game in games[offset : offset + 10]:
+                text += f"\n\n<code>{int(game['id'])}</code>  {escape(game['name'][:80])}\n{escape(str(game['price_per_hour_rub']))} ₽/ч   ·   доступно {int(game['available_accounts'])}"
+            if offset:
+                row(btn("‹ Назад", f"games:{offset - 10}"))
+            if len(games) > offset + 10:
+                row(btn("Дальше ›", f"games:{offset + 10}"))
         elif action == "balance":
             data = api(self.c["panels"][arg], "balance")
             text = f"<b>{escape(arg)}</b>\n{escape(str(data['balance']))} {escape(data['currency'])}"

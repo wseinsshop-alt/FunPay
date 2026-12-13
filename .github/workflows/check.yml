@@ -1,0 +1,22 @@
+name: Pulse
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: bash -n install.sh && bash -n scripts/deps.sh
+      - run: ./scripts/deps.sh
+      - run: .venv/bin/pip install pytest ruff==0.17.7
+      - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
+      - run: .venv/bin/python -m pytest -q

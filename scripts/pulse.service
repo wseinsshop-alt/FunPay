@@ -1,0 +1,33 @@
+[Unit]
+Description=Pulse | FunPay seller console
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=8
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=funpay-pulse
+StateDirectoryMode=0700
+LoadCredential=config.toml:/etc/funpay-pulse/config.toml
+WorkingDirectory=/opt/funpay-pulse/current
+Environment=PYTHONPATH=/opt/funpay-pulse/current/.vendor
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/funpay-pulse/current/.venv/bin/python -u main.py --config %d/config.toml --data /var/lib/funpay-pulse
+Restart=always
+RestartSec=20
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

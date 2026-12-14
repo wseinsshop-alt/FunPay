@@ -619,3 +619,60 @@ def test_reloadly(w, scenario, monkeypatch):
         scenario in ("ok", "timeout")
     )
     assert b"sample-secret" not in w.db.path.read_bytes()
+
+
+def test_extend_once(w, monkeypatch):
+    import kosell
+    import renewals
+
+    w.c["panels"]["kosell"] = {}
+    p = w.c["products"]["test"]
+    p.update(
+        panel="kosell",
+        product_id=7,
+        currency="RUB",
+        renewal=dict(
+            price=99, template=1, hours=1, max_price=50, title="Extra", stock=5
+        ),
+    )
+    for k in ("inbox", "commands"):
+        w.db.set(k, 1)
+    w.fp.currency = enums.Currency.RUB
+    renewals.prepare(w.c, w.db, w.fp)
+    w.db.rows("UPDATE uploads SET state='done',lot='12'")
+    w.db.rows(
+        "INSERT INTO sales(id,buyer,state,provider,sku,external) VALUES('BASE',10,'done','kosell','test','uid')"
+    )
+    order = w.fp.get_order.return_value
+    order.id = "BASE"
+
+    def call(panel, path, *args):
+        if path == "rental/active":
+            return [
+                dict(
+                    rental_uid="uid",
+                    product_id=7,
+                    status="active",
+                    time_remaining_seconds=999,
+                )
+            ]
+        if path.endswith("price"):
+            return dict(hours=1, product_id=7, total_rub=40)
+        return dict(
+            success=True, rental_uid="uid", hours_added=1, price_paid=40, currency="RUB"
+        )
+
+    mock = Mock(side_effect=call)
+    monkeypatch.setattr(kosell, "call", mock)
+    assert "offer?id=12" in renewals.link(w.c, w.db, w.fp, 10, "BASE")
+    from copy import copy
+
+    paid = copy(order)
+    paid.id = "ABC"
+    paid.amount = 1
+    paid.short_description = "Extra"
+    w.fp.get_order.side_effect = lambda oid: paid if oid == "ABC" else order
+    w.sync()
+    w.sync()
+    assert w.db.rows("SELECT state FROM sales WHERE id='ABC'")[0][0] == "done"
+    assert sum(a.args[1].endswith("extend-once") for a in mock.call_args_list) == 1

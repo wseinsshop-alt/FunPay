@@ -11,6 +11,7 @@ import finance
 import kosell
 import notices
 import pacing
+import renewals
 import supplier
 from settings import positive, valid_url
 
@@ -224,6 +225,15 @@ class Worker:
         ):
             return self.finish(oid, "review", "Не совпадают данные заказа")
         qty = order.amount
+        for sku, p in self.c["products"].items():
+            if (
+                p.get("renewal")
+                and order.subcategory
+                and order.subcategory.type.name == "COMMON"
+                and order.subcategory.id == p["section"]
+                and order.short_description == p["renewal"]["title"]
+            ):
+                return renewals.deliver(self, row, order, sku, p)
         match = [
             (k, p)
             for k, p in catalog.products(self.c, self.db).items()
@@ -369,11 +379,7 @@ class Worker:
                     (oid,),
                 ).rowcount:
                     return
-            tip = (
-                f"\nДля Steam Guard напишите !код {oid}"
-                if self.db.get("guard") == "1" and self.db.get("inbox") == "1"
-                else ""
-            )
+            tip = renewals.commands(self.db, self.c["products"][r["sku"]], oid)
             sent = self.fp.send_message(
                 chat,
                 f"Здравствуйте! Ваша аренда по заказу #{oid} готова.\nЛогин: {credentials[0]}\nПароль: {credentials[1]}{tip}",

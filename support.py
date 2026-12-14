@@ -10,6 +10,7 @@ import requests
 
 import finance
 import kosell
+import renewals
 from shop import now
 
 STATUS = {
@@ -230,9 +231,13 @@ def respond(c, db, fp, msg, question):
             else "Не нашёл заказ в этом чате."
         )
     if enabled(db, "commands"):
+        renewal = re.fullmatch(r"!продлить\s+#?([a-z0-9]{1,32})", command)
+        if renewal:
+            return renewals.link(c, db, fp, msg.buyer, renewal[1].upper())
         if command == "!помощь":
-            return "Команды магазина · !статус НОМЕР · !оператор" + (
-                " · !код НОМЕР для активной аренды" if enabled(db, "guard") else ""
+            return (
+                "Команды магазина · !статус НОМЕР · !оператор · !продлить НОМЕР для доступных аренд"
+                + (" · !код НОМЕР для активной аренды" if enabled(db, "guard") else "")
             )
         if command == "!оператор":
             return HANDOFF

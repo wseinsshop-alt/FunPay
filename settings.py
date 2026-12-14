@@ -110,6 +110,22 @@ def read(path):
             if "panel" in p or not positive(p["lot"]) or p["lot"] in lots:
                 raise ValueError("lot")
             lots.add(p["lot"])
+        if "renewal" in p:
+            r = p["renewal"]
+            pair = (p["section"], r["title"])
+            if (
+                p.get("panel") != "kosell"
+                or not re.fullmatch(r"[^\r\n]{1,100}", r["title"])
+                or r["title"].strip() != r["title"]
+                or pair in seen
+                or not all(
+                    positive(r[k])
+                    for k in ("price", "template", "hours", "max_price", "stock")
+                )
+                or r["hours"] > 8760
+            ):
+                raise ValueError("renewal")
+            seen.add(pair)
         if p.get("panel") == "reloadly":
             if (
                 "reloadly" not in c["panels"]

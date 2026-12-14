@@ -14,6 +14,7 @@ import finance
 import notices
 import payout
 import publishing
+import renewals
 import support
 from dashboard import Dashboard
 from settings import read
@@ -59,6 +60,7 @@ def poll(worker, ui):
                 db.alert("system", "✓ Синхронизация FunPay восстановлена.", "status")
             db.set("error", "")
             if publishing.running(db) and time.monotonic() >= next_publish:
+                renewals.prepare(c, db, worker.fp)
                 publishing.step(
                     db,
                     worker.fp,

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from FunPayAPI import Account
+from FunPayAPI import Account, exceptions
 
 import catalog
 import finance
@@ -50,6 +50,9 @@ class Store:
             CREATE INDEX IF NOT EXISTS available ON stock(sku,sale);
             CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, title TEXT, buyer INTEGER, state TEXT,
                 sku TEXT, external TEXT, provider TEXT, created INTEGER, price REAL, currency TEXT, note TEXT DEFAULT '');
+            CREATE TABLE IF NOT EXISTS order_reads(oid TEXT PRIMARY KEY, attempts INTEGER NOT NULL,due INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS sales_state ON sales(state);
+            CREATE INDEX IF NOT EXISTS sales_created ON sales(created);
             CREATE TABLE IF NOT EXISTS notices(
                 id INTEGER PRIMARY KEY,topic TEXT NOT NULL,body TEXT NOT NULL,action TEXT,
                 attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0);
@@ -151,7 +154,7 @@ class Store:
         return self.rows("""UPDATE sales SET state='unknown',note='Запуск после сбоя'
             WHERE state='sending' RETURNING id""")
 
-    def reserve(self, oid, sku, qty, panel, rule=None):
+    def reserve(self, oid, sku, qty, panel, rule=None, *, renewal=None):
         # Commit before the first irreversible request. Never recycle uncertain deliveries.
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM meta WHERE k='run' AND v='1'").fetchone():
@@ -161,6 +164,17 @@ class Store:
                 (sku, panel, oid),
             ).rowcount:
                 return None
+            if renewal:
+                key, request, binding = renewal
+                if (
+                    int(request.partition(":")[2]) <= now()
+                    or not db.execute(
+                        "DELETE FROM meta WHERE k=? AND v=? AND EXISTS(SELECT 1 FROM meta WHERE k=? AND v=?)",
+                        (key, request, "bind:" + key, binding),
+                    ).rowcount
+                ):
+                    raise ValueError("expired or changed extension request")
+                db.execute("DELETE FROM meta WHERE k=?", ("bind:" + key,))
             if panel:
                 finance.seed(db, oid, qty, rule or {})
                 return []
@@ -203,7 +217,7 @@ class Worker:
 
     def finish(self, oid, state, note="", external=None):
         self.db.rows(
-            "UPDATE sales SET state=?,note=?,external=coalesce(?,external) WHERE id=?",
+            "UPDATE sales SET state=?,note=?,external=coalesce(?,external) WHERE id=? AND state IN ('new','sending','panel')",
             state,
             note,
             external,
@@ -213,7 +227,54 @@ class Worker:
 
     def deliver(self, row):
         oid = row["id"]
-        order = self.fp.get_order(oid)
+        # Retry only a read. No supplier order or stock reservation has started.
+        try:
+            order = self.fp.get_order(oid)
+        except (
+            requests.Timeout,
+            requests.ConnectionError,
+            TimeoutError,
+            exceptions.RateLimitedError,
+            exceptions.RequestFailedError,
+        ) as exc:
+            status = getattr(exc, "status_code", None)
+            if (
+                status is not None
+                and status not in (408, 429)
+                and not 500 <= status <= 599
+            ):
+                raise
+            with self.db.tx() as conn:
+                if not conn.execute(
+                    "SELECT 1 FROM sales WHERE id=? AND state='new'", (oid,)
+                ).fetchone():
+                    return
+                last = conn.execute(
+                    "SELECT attempts FROM order_reads WHERE oid=?", (oid,)
+                ).fetchone()
+                attempts = 1 + (last[0] if last else 0)
+                if attempts >= 4:
+                    conn.execute(
+                        "UPDATE sales SET state='review',note='Карточка заказа недоступна после четырёх проверок. Выдача не начиналась.' WHERE id=?",
+                        (oid,),
+                    )
+                    conn.execute("DELETE FROM order_reads WHERE oid=?", (oid,))
+                else:
+                    delay = max(self.c["interval"], 60) * 2 ** (attempts - 1)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO order_reads VALUES(?,?,?)",
+                        (oid, attempts, now() + delay),
+                    )
+                    conn.execute(
+                        "UPDATE sales SET note=? WHERE id=?",
+                        (
+                            f"Нет ответа FunPay. Повтор проверки через {delay} с или позже. Попытка {attempts}/4.",
+                            oid,
+                        ),
+                    )
+            return
+        if row["note"]:
+            self.db.rows("DELETE FROM order_reads WHERE oid=?", oid)
         if order.status.name != "PAID" or order.order_secrets:
             return self.finish(oid, "stop", "Проверьте статус или выдачу FunPay")
         if (
@@ -485,7 +546,9 @@ class Worker:
         if self.db.get("run") != "1":
             return
         for r in self.db.rows(
-            "SELECT * FROM sales WHERE state='new' ORDER BY rowid LIMIT 20"
+            """SELECT * FROM sales WHERE state='new' AND NOT EXISTS
+              (SELECT 1 FROM order_reads WHERE oid=sales.id AND due>?) ORDER BY rowid LIMIT 20""",
+            now(),
         ):
             if self.db.get("run") != "1" or int(self.db.get("fp_after", 0)) > now():
                 break

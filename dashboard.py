@@ -99,6 +99,7 @@ def report_text(db, days):
 class Dashboard:
     def __init__(self, c, db, bot, chat_only=False):
         self.chat_only = chat_only
+        self.launch = None
         self.c, self.db, self.bot, self.owner = c, db, bot, c["owner"]
         self.relay = None if chat_only else chat_bot.Relay(self)
         self.sections = {}
@@ -207,6 +208,7 @@ class Dashboard:
                 "/help": "help",
                 "/settings": "settings",
                 "/orders": "orders",
+                "/check": "check",
                 "/stock": "stock",
                 "/profit": "finance",
                 "/uploads": "uploads",
@@ -413,6 +415,82 @@ class Dashboard:
         )
         return "\n".join(lines), kb
 
+    def checkup(self, kb):
+        """Read the latest shop snapshot locally. No catalog refresh or provider calls."""
+        db = self.db
+        products = catalog.products(self.c, db)
+        sync = int(db.get("sync", 0))
+        health = bool(
+            sync and now() - sync <= 3 * self.c["interval"] and not db.get("error")
+        )
+        rows = dict(db.rows("SELECT state,count(*) FROM sales GROUP BY state"))
+        available = dict(
+            db.rows("SELECT sku,count(*) FROM stock WHERE sale IS NULL GROUP BY sku")
+        )
+        stock = {k: p for k, p in products.items() if not p.get("panel")}
+        empty = [k for k in stock if not available.get(k)]
+        low = [
+            k for k, p in stock.items() if 0 < available.get(k, 0) <= p.get("low", 3)
+        ]
+        offers = {}
+        for lot in catalog.listings(db):
+            offers.setdefault((lot["section"], lot["title"]), []).append(lot)
+        missing = []
+        for sku, p in products.items():
+            if not p.get("source") or db.get(f"hidden:{p['source']}") == sku:
+                continue
+            hits = offers.get((p["section"], p["title"]), [])
+            if len(hits) != 1 or hits[0]["id"] != p["source"] or hits[0]["auto"]:
+                missing.append(sku)
+        needed = sum(rows.get(k, 0) for k in ("empty", "review", "unknown"))
+        text = [
+            "<b>◆  Проверка магазина</b>",
+            f"{'🟢' if health else '⚠️'} Заказы · {stamp(sync)} МСК",
+            f"В очереди · {rows.get('new', 0)}   /   Проверить · {needed}",
+        ]
+        if not health or int(db.get("fp_after", 0)) > now():
+            text.append("Проверьте связь и паузу запросов в «Системе».")
+            kb.row(btn("Система", "status"))
+        if needed:
+            kb.row(btn(f"Разобрать заказы · {needed}", "attention", "primary"))
+        if rows.get("unknown"):
+            text.append(
+                f"⚠️ Без подтверждения выдачи · {rows['unknown']}. Сверьте чаты и списания."
+            )
+        if not products:
+            text.append("Нет правил выдачи. Откройте лот и привяжите склад.")
+            kb.row(btn("Выбрать лот", "lots"))
+        text.extend(
+            ["", f"<b>Склад</b>   /   Пусто · {len(empty)}   /   Мало · {len(low)}"]
+        )
+        for sku in (empty + low)[:3]:
+            title = " ".join(stock[sku]["title"].split())
+            kb.row(btn(f"{available.get(sku, 0)} шт. · {title[:28]}", "item:" + sku))
+        if missing or (
+            any(p.get("source") for p in stock.values())
+            and (db.get("catalog_error") or now() - int(db.get("catalog", 0)) > 7200)
+        ):
+            text.append(
+                "⚠️ Сверьте витрину и привязки"
+                + (" · " + escape(", ".join(missing[:5])) if missing else "")
+            )
+            kb.row(btn("Витрина", "lots"))
+        blocked = db.rows("SELECT count(*) FROM uploads WHERE state='blocked'")[0][0]
+        if blocked:
+            kb.row(btn(f"Проблемные публикации · {blocked}", "uploads"))
+        text.extend(
+            ["", f"<b>Поставщики</b>   /   Правил · {len(products) - len(stock)}"]
+        )
+        if self.c["panels"]:
+            limits = sum(int(db.get("floor:" + key, 0)) > 0 for key in self.c["panels"])
+            text.append(f"Лимиты остатка · {limits} из {len(self.c['panels'])} панелей")
+            kb.row(btn("Лимиты и балансы", "panels"))
+        text.append(
+            "\nПо сохранённым данным. Балансы и доступность API здесь не проверяются."
+        )
+        kb.row(btn("↻ Проверить", "check"), btn("⌂ Главное меню", "home"))
+        return "\n".join(text), kb
+
     def page(self, key):
         kb = InlineKeyboardMarkup()
         row = kb.row
@@ -449,6 +527,13 @@ class Dashboard:
         if action in uploads_ui.ACTIONS:
             return uploads_ui.page(self, action, arg)
         if action in ("on", "off"):
+            launch, self.launch = self.launch, None
+            if action == "on" and (
+                not launch or launch[0] != arg or launch[1] < monotonic()
+            ):
+                return "Подтверждение устарело. Сверьте очередь повторно.", kb.row(
+                    btn("Проверить запуск", "confirm"), btn("В меню", "home")
+                )
             if action == "on" and (
                 not db.get("sync")
                 or now() - int(db.get("sync")) > 3 * self.c["interval"]
@@ -469,10 +554,13 @@ class Dashboard:
             )
         if action == "home":
             return self.home()
+        if action == "check":
+            return self.checkup(kb)
         if action == "settings":
             text = "<b>⚙ Настройки магазина</b>\nВыберите, как отвечать покупателям и о чём сообщать вам."
             row(btn("🤖 Автоответы", "automation"), btn("🔔 Уведомления", "notices"))
             row(btn("🔌 Панели", "panels"), btn("🛠 Система", "status"))
+            row(btn("Проверить магазин", "check", "primary"))
             row(btn("Поднятие лотов", "boost"))
             row(btn("◆ Оформить бота", "brand"))
         elif action == "brand":
@@ -519,7 +607,11 @@ class Dashboard:
                 text += "\n⚠️ Включён реальный вывод средств по расписанию."
             if db.get("ai") == "1":
                 text += "\n🤖 Разрешены платные запросы ИИ."
-            row(btn("Включить", "on", "success"))
+            waiting = db.rows("SELECT count(*) FROM sales WHERE state='new'")[0][0]
+            text += f"\n\nОплачено в очереди · {waiting}"
+            row(btn("Проверить магазин", "check"))
+            self.launch = (token_hex(8), monotonic() + 300)
+            row(btn("Включить", "on:" + self.launch[0], "success"))
         elif action in ("notices", "alerton", "alertoff"):
             if arg in notices.TOPICS and action in ("alerton", "alertoff"):
                 db.set("notice:" + arg, int(action == "alerton"))
@@ -1005,10 +1097,12 @@ class Dashboard:
                 row(btn("Отмена", "item:" + arg))
         elif action in ("sale", "queue", "manual", "ask"):
             if action == "queue":
-                db.rows(
-                    "UPDATE sales SET state='new',note='' WHERE id=? AND state IN ('review','empty')",
-                    arg,
-                )
+                with db.tx() as conn:
+                    if conn.execute(
+                        "UPDATE sales SET state='new',note='' WHERE id=? AND state IN ('review','empty')",
+                        (arg,),
+                    ).rowcount:
+                        conn.execute("DELETE FROM order_reads WHERE oid=?", (arg,))
             if action == "manual":
                 db.rows(
                     "UPDATE sales SET state='manual' WHERE id=? AND state IN ('review','empty','unknown','new')",

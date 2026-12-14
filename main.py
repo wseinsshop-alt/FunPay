@@ -150,6 +150,9 @@ def main():
     try:
         if bot.get_webhook_info().url:
             raise SystemExit("Используйте токен без webhook.")
+    except Exception as e:
+        raise SystemExit(f"Telegram недоступен ({type(e).__name__})") from None
+    try:
         bot.set_my_commands(
             [
                 BotCommand(cmd, title)
@@ -163,11 +166,15 @@ def main():
                     ("alerts", "Уведомления"),
                     ("settings", "Настройки магазина"),
                     ("help", "Как начать"),
+                    ("check", "Проверить магазин"),
                 ]
             ]
         )
     except Exception as e:
-        raise SystemExit(f"Telegram недоступен ({type(e).__name__})") from None
+        print(
+            f"Меню Telegram не обновлено ({type(e).__name__}). Используйте /start.",
+            flush=True,
+        )
     ui.relay.restore()
     worker = Worker(c, db, lambda oid: None)
     threading.Thread(target=notices.watch, args=(ui,), daemon=True).start()

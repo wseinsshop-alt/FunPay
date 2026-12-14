@@ -199,11 +199,17 @@ def test_ui(w):
         "confirm",
         "boost",
         "off",
-        "on",
+        "confirm",
     ):
         text, kb = ui.page(page)
         assert kb.to_json() and "key1" not in text and "<Pass>" not in text
+    button = kb.keyboard[-2][0].callback_data
+    assert button.startswith("on:")
+    ui.page(button)
     assert w.db.get("run") == "1"
+    ui.page("off")
+    assert "устарело" in ui.page(button)[0]
+    assert w.db.get("run") == "0"
 
 
 def test_client_contract():
@@ -676,3 +682,95 @@ def test_extend_once(w, monkeypatch):
     w.sync()
     assert w.db.rows("SELECT state FROM sales WHERE id='ABC'")[0][0] == "done"
     assert sum(a.args[1].endswith("extend-once") for a in mock.call_args_list) == 1
+
+
+def test_read_backoff_restarts_without_reissuing(w):
+    w.fp.get_order.side_effect = TimeoutError
+    w.sync()
+    w.db = Store(w.db.path)
+    w.sync()
+    w.fp.get_order.assert_called_once()
+    assert state(w) == "new" and w.db.count("test") == 2
+    w.db.rows("UPDATE order_reads SET due=0")
+    w.fp.get_order.side_effect = None
+    w.sync()
+    w.sync()
+    assert state(w) == "done" and not w.db.rows("SELECT * FROM order_reads")
+    w.fp.send_message.assert_called_once()
+
+
+def test_read_exhaustion_and_operator_retry(w):
+    w.fp.get_order.side_effect = TimeoutError
+    for _ in range(4):
+        w.db.rows("UPDATE order_reads SET due=0")
+        w.sync()
+    assert state(w) == "review" and w.db.count("test") == 2
+    w.fp.send_message.assert_not_called()
+    w.fp.get_order.side_effect = None
+    Dashboard(w.c, w.db, Mock()).page("queue:ABC")
+    w.sync()
+    w.fp.send_message.assert_called_once()
+
+
+def test_manual_resolution_during_read_wins(w):
+    def resolve(oid):
+        w.db.rows("UPDATE sales SET state='manual' WHERE id=?", oid)
+        return Obj(status=Obj(name="CLOSED"))
+
+    w.fp.get_order.side_effect = resolve
+    w.sync()
+    assert state(w) == "manual"
+    w.fp.send_message.assert_not_called()
+
+
+def test_same_renewal_titles_are_scoped_by_section(w):
+    import renewals
+
+    w.db.set("inbox", 1)
+    w.db.set("commands", 1)
+    w.fp.currency = enums.Currency.RUB
+    for i in [1, 2]:
+        w.c["products"][str(i)] = dict(
+            section=i,
+            currency="RUB",
+            product_id=i,
+            renewal=dict(price=25, template=i, title="Продление", hours=1, stock=2),
+        )
+    renewals.prepare(w.c, w.db, w.fp)
+    renewals.prepare(w.c, Store(w.db.path), w.fp)
+    assert len(w.db.rows("SELECT * FROM uploads")) == 2
+    w.db.rows("UPDATE uploads SET state='done',lot=100+section")
+    for i in [1, 2]:
+        assert renewals.listing(w.db, w.c["products"][str(i)], "RUB")[1] == str(100 + i)
+    w.c["products"]["1"]["renewal"]["hours"] = 3
+    with pytest.raises(ValueError):
+        renewals.listing(w.db, w.c["products"]["1"], "RUB")
+
+
+def test_extension_intent_consumed_once(w):
+    import time
+
+    w.db.ingest(w.fp.get_sales.return_value[1], 42)
+    key = "extend:10:test"
+    token = f"BASE:{int(time.time()) + 1800}"
+    w.db.set(key, token)
+    w.db.set("bind:" + key, "12:3")
+    with pytest.raises(ValueError):
+        w.db.reserve("ABC", "test", 1, "extension", renewal=(key, token, "wrong"))
+    assert state(w) == "new" and w.db.get(key) == token
+    assert (
+        w.db.reserve("ABC", "test", 1, "extension", renewal=(key, token, "12:3")) == []
+    )
+    assert not w.db.get(key) and not w.db.get("bind:" + key)
+    w.db.recover()
+    assert state(w) == "unknown"
+
+
+def test_checkup_is_local_and_no_stock_secrets(w):
+    ui = Dashboard(w.c, w.db, Mock())
+    w.db.rows("INSERT INTO sales(id,state) VALUES('XYZ','unknown')")
+    text, kb = ui.page("check")
+    assert "Без подтверждения" in text and "attention" in kb.to_json()
+    assert "item:test" in kb.to_json()
+    assert "key1" not in text and "key1" not in kb.to_json()
+    assert not w.fp.mock_calls and not ui.bot.send_message.called

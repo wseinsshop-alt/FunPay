@@ -10,7 +10,9 @@ import telebot
 from telebot.types import BotCommand
 
 import catalog
+import finance
 import notices
+import payout
 import publishing
 import support
 from dashboard import Dashboard
@@ -73,6 +75,21 @@ def poll(worker, ui):
                 except Exception as exc:
                     db.set("inbox_error", type(exc).__name__)
                     next_inbox = time.monotonic() + max(60, c["interval"])
+            if c.get("payout") and support.claim(db, "payout_check", 600):
+                try:
+                    payout.tick(c["payout"], db, worker.fp)
+                except Exception:
+                    db.alert(
+                        "issues",
+                        "⚠️ Вывод не выполнен. Проверьте баланс и настройки.",
+                        "payout",
+                    )
+            if db.get("run") == "1" and support.claim(db, "refund_check", 3600):
+                try:
+                    finance.check_refunds(db, worker.fp)
+                    db.set("refund_error", "")
+                except Exception as exc:
+                    db.set("refund_error", type(exc).__name__)
             if support.enabled(db, "reviews") and support.claim(
                 db, "review_check", 1800
             ):
@@ -124,6 +141,7 @@ def main():
     db = Store(folder / "pulse.sqlite")
     catalog.products(c, db)
     db.recover()
+    payout.recover(db)
     bot = telebot.TeleBot(c["token"], threaded=False, parse_mode="HTML")
     ui = Dashboard(c, db, bot)
     try:

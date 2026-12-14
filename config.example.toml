@@ -14,6 +14,9 @@ categories = []
 # title = "Абонемент на 30 дней"
 # section = 123
 # low = 3
+# fee_percent = 5
+# unit_cost = 40
+# cost_currency = "RUB"
 # lot = 12345678  # опционально, скрывать при пустом складе
 
 # Указывайте только проверенные HTTPS API с совместимым протоколом.
@@ -56,3 +59,13 @@ categories = []
 # model = "gpt-4.1-mini"
 # daily_limit = 50
 # guide = "После оплаты проверьте чат заказа. По вопросам возврата позовите продавца."
+
+# [payout]
+# mode = "simulate"
+# account = 123456
+# lot_id = 12345678
+# currency = "RUB"
+# minimum = 1000
+# limit = 3000
+# reserve = 500
+# hour_utc = 12

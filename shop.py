@@ -7,6 +7,7 @@ import requests
 from FunPayAPI import Account
 
 import catalog
+import finance
 import kosell
 import notices
 import pacing
@@ -62,6 +63,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS boosts(game INTEGER PRIMARY KEY, due INTEGER, note TEXT);
             """)
             db.executescript(notices.TRIGGERS)
+            db.executescript(finance.SCHEMA)
 
     @contextmanager
     def tx(self):
@@ -147,7 +149,7 @@ class Store:
         return self.rows("""UPDATE sales SET state='unknown',note='Запуск после сбоя'
             WHERE state='sending' RETURNING id""")
 
-    def reserve(self, oid, sku, qty, panel):
+    def reserve(self, oid, sku, qty, panel, rule=None):
         # Commit before the first irreversible request. Never recycle uncertain deliveries.
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM meta WHERE k='run' AND v='1'").fetchone():
@@ -158,6 +160,7 @@ class Store:
             ).rowcount:
                 return None
             if panel:
+                finance.seed(db, oid, qty, rule or {})
                 return []
             rows = db.execute(
                 "SELECT id,code FROM stock WHERE sku=? AND sale IS NULL ORDER BY id LIMIT ?",
@@ -169,6 +172,7 @@ class Store:
                     (f"Нужно {qty} шт.", oid),
                 )
                 return None
+            finance.seed(db, oid, qty, rule or {})
             db.executemany(
                 "UPDATE stock SET sale=? WHERE id=?", [(oid, r["id"]) for r in rows]
             )
@@ -259,13 +263,18 @@ class Worker:
                 return self.finish(oid, "review", "Проверьте ссылку и лимит")
         elif qty > 5:
             return self.finish(oid, "review", "Более 5 единиц")
-        codes = self.db.reserve(oid, sku, qty, panel)
+        codes = self.db.reserve(oid, sku, qty, panel, p)
         if codes is None:
             self.notify(oid)
             return
         try:
             if panel == "kosell":
-                external = kosell.rent(self.c["panels"][panel], p, qty, oid)
+                data = kosell.rent(self.c["panels"][panel], p, qty, oid)
+                external = data["rental_uid"]
+                if row["currency"] == "RUB":
+                    finance.provider_cost(self.db, oid, data.get("price_rub"), "RUB")
+                else:
+                    finance.provider_cost(self.db, oid, data.get("price_paid"), "USD")
                 state = "panel"
             elif panel:
                 result = api(
@@ -341,6 +350,9 @@ class Worker:
         if r["provider"] == "kosell":
             return self.rental(r)
         result = api(self.c["panels"][r["provider"]], "status", order=r["external"])
+        finance.provider_cost(
+            self.db, r["id"], result.get("charge"), result.get("currency")
+        )
         status = result["status"].lower()
         if status in ("pending", "processing", "in progress", "inprogress", "queued"):
             if r["note"]:

@@ -6,8 +6,10 @@ from time import monotonic
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import catalog
+import finance
 import kosell
 import notices
+import payout
 import publishing
 import support
 import uploads_ui
@@ -159,6 +161,17 @@ class Dashboard:
                 )
             if payload is None:
                 return self.send(text, kb)
+        elif kind == "expenses":
+            price, currency = self.db.rows(
+                "SELECT price,currency FROM sales WHERE id=?", target
+            )[0]
+            try:
+                payload = finance.parse_adjustment(m.text, price)
+            except ValueError as exc:
+                self.pending = pending
+                return self.send(str(exc))
+            fee, cost, refund = payload
+            text = f"<b>Расчёт #{escape(target)}</b> · {escape(currency)}\nКомиссия {finance.money(fee)} · закупка {finance.money(cost)} · возврат {finance.money(refund)}\nПрибыль {finance.money(finance.cents(price) - sum(payload))}"
         elif kind == "add":
             try:
                 self.bot.delete_message(self.owner, m.message_id)
@@ -286,7 +299,36 @@ class Dashboard:
                     )
                 )
         elif action == "finance":
-            return self.page("stats")
+            days, offset = map(int, (arg or "7:0").split(":"))
+            text, missing, more = finance.profit(db, days, offset)
+            row(
+                *(
+                    btn(label, f"finance:{n}:0", "primary" if days == n else None)
+                    for n, label in [(1, "Сегодня"), (7, "7 дней"), (30, "30 дней")]
+                )
+            )
+            for r in missing[:4]:
+                row(btn("Уточнить расходы #" + r[0], "expenses:" + r[0]))
+            if offset:
+                row(btn("‹ Назад", f"finance:{days}:{offset - 6}"))
+            if more:
+                row(btn("Дальше ›", f"finance:{days}:{offset + 6}"))
+            row(btn("Вывод средств", "payout"))
+        elif action in ("payout", "freeze"):
+            if action == "freeze":
+                db.set("payout_pause", 1)
+            text = payout.show(self.c.get("payout"), db)
+            if self.c.get("payout") and db.get("payout_pause") != "1":
+                row(btn("Заблокировать вывод", "freeze", "danger"))
+            row(btn("‹ Финансы", "finance"))
+        elif action == "expenses":
+            r = db.rows(
+                "SELECT price,currency FROM sales WHERE id=? AND state IN ('done','manual')",
+                arg,
+            )[0]
+            self.pending = ("expenses", arg, monotonic() + 300)
+            text = f"<b>Заказ #{escape(arg)}</b> · {r['price']} {escape(r['currency'])}\nВведите три суммы за весь заказ в валюте продажи.\n<code>комиссия;закупка;возврат</code>\nПример <code>5;40;0</code>"
+            row(btn("‹ Заказ", "sale:" + arg))
         elif action in ("automation", "enable", "disable"):
             options = {
                 "commands": "Команды и ключевые слова",
@@ -394,6 +436,9 @@ class Dashboard:
                 added = publishing.enqueue(db, section, template, payload, currency)
                 text = f"В очереди новых лотов · {added}. Пропущено повторов · {len(payload) - added}."
                 row(btn("Открыть очередь", "uploads", "primary"))
+            elif kind == "expenses":
+                finance.adjust(db, target, payload)
+                return self.page("sale:" + target)
             elif kind == "add":
                 added = db.add(target, payload)
                 text = f"📦 <b>{target}</b>   ·   +{added}   ·   доступно {db.count(target)}"
@@ -581,7 +626,7 @@ class Dashboard:
                     arg,
                 )
             r = db.rows("SELECT * FROM sales WHERE id=?", arg)[0]
-            text = f"<b>#{escape(arg)}   ·   {LABELS[r['state']]}</b>\n{escape(r['title'][:300])}\n\n{r['price']} {escape(r['currency'])}   ·   {stamp(r['created'])} UTC\n{escape(r['note'])}"
+            text = f"<b>#{escape(arg)}   ·   {LABELS[r['state']]}</b>\n{escape((r['title'] or 'Без названия')[:300])}\n\n{r['price']} {escape(r['currency'])}   ·   {stamp(r['created'])} UTC\n{escape(r['note'])}"
             if r["external"]:
                 text += (
                     f"\nПоставщик · {escape(r['provider'])} #{escape(r['external'])}"
@@ -596,6 +641,18 @@ class Dashboard:
                     "Открыть в FunPay ↗", url=f"https://funpay.com/orders/{arg}/"
                 )
             )
+            if r["state"] in ("done", "manual"):
+                amounts = db.rows(
+                    "SELECT gross,fee,cost,refund FROM ledger WHERE oid=?", arg
+                )
+                if amounts:
+                    gross, fee, cost, refund = amounts[0]
+                    text += f"\nКомиссия {finance.money(fee)} · закупка {finance.money(cost)} · возврат {finance.money(refund)}"
+                    if None not in (fee, cost, refund):
+                        text += (
+                            f"\nПрибыль {finance.money(gross - fee - cost - refund)}"
+                        )
+                row(btn("Уточнить расходы", "expenses:" + arg))
             if r["state"] in ("review", "empty"):
                 row(btn("Вернуть в очередь", "queue:" + arg))
             if r["state"] in ("new", "empty", "review", "unknown"):

@@ -2,6 +2,9 @@ import re
 import tomllib
 from urllib.parse import urlsplit
 
+import finance
+import payout
+
 
 def positive(n):
     return type(n) is int and n > 0
@@ -93,6 +96,12 @@ def read(path):
         ):
             raise ValueError("product")
         seen.add(pair)
+        if "fee_percent" in p and finance.cents(p["fee_percent"]) > 10000:
+            raise ValueError("fee")
+        if "unit_cost" in p:
+            finance.cents(p["unit_cost"])
+            if p.get("cost_currency") not in ("RUB", "USD", "EUR"):
+                raise ValueError("cost")
         if "lot" in p:
             if "panel" in p or not positive(p["lot"]) or p["lot"] in lots:
                 raise ValueError("lot")
@@ -118,4 +127,6 @@ def read(path):
                 or not p["hosts"]
             ):
                 raise ValueError("service")
+    if "payout" in c:
+        payout.validate(c["payout"])
     return c

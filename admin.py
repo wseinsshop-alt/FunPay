@@ -30,6 +30,8 @@ def backup(source, folder):
         ):
             src.backup(dst)
             dst.execute("INSERT OR REPLACE INTO meta VALUES('run','0')")
+            dst.execute("INSERT OR REPLACE INTO meta VALUES('payout_pause','1')")
+            dst.execute("INSERT OR REPLACE INTO meta VALUES('publish','0')")
             dst.commit()
             if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise RuntimeError("invalid copy")
@@ -59,7 +61,9 @@ def main():
     os.umask(0o077)
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["doctor", "backup", "check", "stock"])
+    parser.add_argument(
+        "action", choices=["doctor", "backup", "check", "stock", "unlock-payout"]
+    )
     parser.add_argument("sku", nargs="?")
     args = parser.parse_args()
     file = Path("/var/lib/funpay-pulse/pulse.sqlite")
@@ -73,7 +77,17 @@ def main():
         raise SystemExit("База ещё не создана.")
     db = Store(file)
     products = catalog.products(c, db)
-    if args.action == "check":
+    if args.action == "unlock-payout":
+        if db.get("run") == "1" or db.rows(
+            "SELECT 1 FROM payouts WHERE state='pending'"
+        ):
+            raise SystemExit("Поставьте бота на паузу и дождитесь завершения операции.")
+        if input("После сверки истории FunPay введите СВЕРЕНО › ") == "СВЕРЕНО":
+            db.set("payout_pause", 0)
+            print(
+                "Блокировка снята. Операции за текущую дату повторяться не будут, если уже есть запись."
+            )
+    elif args.action == "check":
         print(f"✓ Конфигурация и привязки · {len(products)}")
     elif args.action == "stock":
         if args.sku not in products or "panel" in products[args.sku]:

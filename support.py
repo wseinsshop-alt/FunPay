@@ -8,6 +8,7 @@ from html import escape
 
 import requests
 
+import finance
 import kosell
 from shop import now
 
@@ -353,6 +354,7 @@ def scan_reviews(c, db, fp, report):
         db.rows("UPDATE feedback SET checked=? WHERE oid=?", now(), oid)
         if not order or order.id != oid or order.seller_id != fp.id:
             continue
+        finance.record_status(db, oid, order.status.name)
         review = order.review
         if not review or not review.stars:
             db.rows("UPDATE feedback SET baseline=0 WHERE oid=?", oid)

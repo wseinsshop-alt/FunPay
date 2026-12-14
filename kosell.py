@@ -45,7 +45,7 @@ def rent(panel, p, qty, oid):
         or data["duration_hours"] != qty * p["hours"]
     ):
         raise ValueError("invalid rental")
-    return uid
+    return data
 
 
 def delivery(panel, uid):

@@ -6,7 +6,7 @@
     <img alt="SQLite" src="https://img.shields.io/badge/SQLite-local-17344e">
     <img alt="Linux systemd" src="https://img.shields.io/badge/Linux-systemd-15826d">
   </p>
-  <a href="docs/deploy.md"><b>Новый VPS</b></a> · <a href="#install">Установка</a> · <a href="#start">Первый заказ</a> · <a href="docs/providers.md">KOSell и панели</a> · <a href="docs/operations.md">Обслуживание VPS</a>
+  <a href="#requirements">Требования</a> · <a href="docs/deploy.md"><b>Новый VPS</b></a> · <a href="#install">Установка</a> · <a href="#start">Первый заказ</a> · <a href="docs/providers.md">KOSell и панели</a> · <a href="docs/operations.md">Обслуживание VPS</a>
 </div>
 
 # Pulse для FunPay
@@ -47,25 +47,52 @@
 | **Отчёт** | Сравнить выдачи за сегодня, 7 и 30 дней, средний чек по валютам и пять самых продаваемых товаров |
 | **Система** | Проверить ID магазина, время обновления и ошибки подключения |
 
+<a id="requirements"></a>
+## Системные требования
+
+Для одного магазина на отдельном VPS удобно начать с **Ubuntu 24.04 LTS, 2 vCPU, 2 ГиБ ОЗУ и 5 ГиБ свободного места после установки ОС**. Внешние AI-сервисы работают через API. Видеокарта и графический рабочий стол не нужны.
+
+| Ресурс VPS | Небольшой магазин | С запасом на обновления и рост базы |
+|---|---|---|
+| Процессор | 1 vCPU | 2 vCPU |
+| ОЗУ всего, включая ОС | 1 ГиБ | 2 ГиБ |
+| Свободно на диске после установки ОС | 2 ГиБ | 5 ГиБ |
+
+Это ориентиры для одного экземпляра без нагрузочного тестирования. Если на VPS уже есть другие службы, учитывайте их потребление отдельно.
+
+- **Система.** Рекомендуем архитектуру x86_64 (AMD64). Подойдут Debian 12/13 или Ubuntu 24.04 LTS с работающим systemd, `apt-get`, Bash, `tar` и `flock` из пакета `util-linux`. Для первого запуска нужен интерактивный терминал с правами root или sudo.
+- **Зависимости.** Установщик ставит Python, venv, Git, SSH-клиент и сертификаты. Он проверяет Python 3.11+, модуль `ssl` и SQLite 3.35+ в модуле `sqlite3`. В GitHub Actions проверяются версии Python 3.11–3.13.
+- **Сеть.** Нужны DNS, доступ к репозиториям ОС и исходящий HTTPS к GitHub, PyPI, FunPay, Telegram и подключённым поставщикам. Даже при установке из ZIP клиент FunPay загружается с GitHub. Боту не нужны домен и открытые входящие порты.
+- **Диск.** Каждый выпуск с отдельным окружением Python остаётся в `/opt/funpay-pulse`. База хранится в `/var/lib/funpay-pulse`, снимки — в `/var/backups/funpay-pulse`. Перед обновлением оставьте место для новой версии и полной копии базы.
+
+<details>
+<summary>Как проверить VPS перед установкой</summary>
+
+Выполните по SSH. Команды только читают параметры сервера.
+
+```bash
+cat /etc/os-release
+uname -m
+ps -p 1 -o comm=
+nproc
+LC_ALL=C free -h
+LC_ALL=C df -h /opt /var /tmp
+command -v flock
+```
+
+У процесса с номером 1 должно быть имя `systemd`. В `free -h` столбец `total` показывает объём ОЗУ, видимый системе, а `available` — сколько доступно сейчас. В `df -h` смотрите `Avail`. Если у каталогов одна файловая система, свободное место указано несколько раз. При раздельных разделах проверьте каждый.
+
+</details>
+
 <a id="install"></a>
 ## Установка на VPS
 
-**Первый запуск с GitHub** · [Установка на чистый сервер и обновление через Actions](docs/deploy.md). Для обновлений через GitHub потребуется исходящий SSH к github.com. Для установки из архива подойдёт [ZIP из main](https://github.com/wseinsshop-alt/FunPay/archive/refs/heads/main.zip).
-
-Оценка для одного небольшого магазина без нагрузочного тестирования. Установщик хранит отдельную копию venv для каждого выпуска. Следите за свободным местом в /opt и /var/backups. Нужны Bash, flock, apt и работающий systemd. Для истории и финансов требуется SQLite 3.35+ с RETURNING. Нагрузочный предел зависит от числа активных заказов и скорости ответов поставщиков.
-
-| Ресурс | Для старта | С запасом |
-| --- | --- | --- |
-| CPU | 1 vCPU | 2 vCPU |
-| ОЗУ | 1 ГиБ | 2 ГиБ |
-| Свободный диск | 2 ГиБ после ОС | 5 ГиБ для версий и копий |
-| ОС | Debian 12/13 или Ubuntu 24.04 с systemd | Python 3.11–3.13 |
-| Сеть | Исходящий HTTPS, DNS и доступ к репозиториям пакетов | Входящий порт и домен не требуются |
+**Первый запуск с GitHub** · [Установка на чистый сервер и обновление через Actions](docs/deploy.md). Для клонирования по SSH и автоматических обновлений потребуется исходящий SSH к github.com. Для установки из архива подойдёт [ZIP из main](https://github.com/wseinsshop-alt/FunPay/archive/refs/heads/main.zip).
 
 Нужны права администратора VPS и доступ к **приватному** репозиторию. Если на сервере настроен SSH-ключ GitHub с правом чтения, выполните команды ниже. Вместо клонирования можно скачать **Code → Download ZIP** в GitHub, распаковать архив на VPS и запустить последнюю команду из каталога проекта.
 
 ```bash
-sudo apt-get update && sudo apt-get install -y git ca-certificates
+sudo apt-get update && sudo apt-get install -y git openssh-client ca-certificates tar util-linux
 git clone git@github.com:wseinsshop-alt/FunPay.git
 cd FunPay
 sudo bash install.sh

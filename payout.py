@@ -4,8 +4,6 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from FunPayAPI import enums
-
 from finance import cents, money
 
 
@@ -40,6 +38,8 @@ def preview(p, fp):
 
 
 def tick(p, db, fp, clock=None):
+    from FunPayAPI import enums
+
     if not p or db.get("run") != "1" or db.get("payout_pause") == "1":
         return
     validate(p)

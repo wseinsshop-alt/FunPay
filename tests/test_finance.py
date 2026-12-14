@@ -126,3 +126,35 @@ def test_no_live_by_accident(db, cfg):
     payout.tick(cfg, db, fp, T)
     fp.get_balance.assert_not_called()
     assert db.rows("SELECT state FROM payouts")[0][0] == "uncertain"
+
+
+def test_pricing_via_menu(db):
+    import json
+
+    import catalog
+
+    c = dict(owner=77, products={})
+    db.set(
+        "bindings", json.dumps({"fp17": {"section": 11, "source": 17, "title": "Test"}})
+    )
+    ui = Dashboard(c, db, Mock())
+    ui.page("pricing:fp17")
+    ui.message(Obj(text="5;40;RUB"))
+    ui.page("commit:" + ui.draft[0])
+    assert catalog.products(c, db)["fp17"]["unit_cost"] == 40
+
+
+def test_install_without_dependencies(tmp_path, monkeypatch):
+    import configure
+    from settings import read
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["77", "Browser", "Test"]))
+    monkeypatch.setattr(
+        "configure.getpass",
+        Mock(side_effect=["1234:" + "A" * 35, "test", "panel", "one,two"]),
+    )
+    configure.setup(path, extras=True)
+    parsed = read(path)
+    assert parsed["assistant"]["keys"] == ["one", "two"]
+    assert parsed["panels"]["kosell"]["key"] == "panel"

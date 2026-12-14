@@ -280,7 +280,7 @@ def step(db, fp, report):
         if matches:
             state = "done" if r["attempts"] else "exists"
             update(db, r, state, lot=str(matches[0].id))
-            db.set("catalog", 0)
+            db.set("refresh_catalog", 1)
             if not db.rows(
                 "SELECT 1 FROM uploads WHERE state IN ('queued','probe','verify') LIMIT 1"
             ):

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from html import escape
 from secrets import token_hex
@@ -147,7 +148,15 @@ class Dashboard:
         pending = self.pending
         self.pending = self.draft = None
         if not pending or m.text.startswith("/") or pending[2] < monotonic():
-            return self.send(*self.page("home"))
+            section = {
+                "/pause": "off",
+                "/orders": "orders",
+                "/stock": "stock",
+                "/profit": "finance",
+                "/uploads": "uploads",
+                "/alerts": "notices",
+            }.get(m.text.strip().lower(), "home")
+            return self.send(*self.page(section))
         kind, target, _ = pending
         token = token_hex(8)
         kb = InlineKeyboardMarkup()
@@ -161,6 +170,25 @@ class Dashboard:
                 )
             if payload is None:
                 return self.send(text, kb)
+        elif kind == "pricing":
+            parts = [x.strip().replace(",", ".") for x in m.text.split(";")]
+            try:
+                if (
+                    len(parts) != 3
+                    or parts[2].upper() not in ("RUB", "USD", "EUR")
+                    or finance.cents(parts[0]) > 10000
+                ):
+                    raise ValueError
+                cost = finance.cents(parts[1])
+            except (ArithmeticError, ValueError):
+                self.pending = pending
+                return self.send("Пример · 5;40;RUB")
+            payload = {
+                "fee_percent": finance.cents(parts[0]) / 100,
+                "unit_cost": cost / 100,
+                "cost_currency": parts[2].upper(),
+            }
+            text = f"Склад {target} · комиссия {payload['fee_percent']}% · закупка {finance.money(cost)} {payload['cost_currency']} за единицу. Только для следующих продаж."
         elif kind == "expenses":
             price, currency = self.db.rows(
                 "SELECT price,currency FROM sales WHERE id=?", target
@@ -234,7 +262,7 @@ class Dashboard:
             db.set("alert_failed", "")
             action = "home"
         if action == "refresh":
-            db.set("catalog", 0)
+            db.set("refresh_catalog", 1)
             return "Обновление запланировано на ближайший цикл.", kb.row(
                 btn("‹ Витрина", "lots")
             )
@@ -249,6 +277,11 @@ class Dashboard:
                 "🟢  Автоматизация включена" if run else "⏸  Автоматизация на паузе"
             )
             text += f"\n\n<b>{counts.get('new', 0)}</b> в очереди   ·   <b>{needs}</b> проверить\n<b>{counts.get('done', 0)}</b> выполнено   ·   <b>{counts.get('panel', 0)}</b> у поставщика"
+            pending_uploads = db.rows(
+                "SELECT count(*) FROM uploads WHERE state IN ('queued','probe','verify')"
+            )[0][0]
+            if pending_uploads:
+                text += f"\n<b>{pending_uploads}</b> лотов ждут публикации или сверки"
             text += f"\n\nОбновлено  <code>{stamp(db.get('sync'))}</code> UTC"
             if not db.get("sync"):
                 text += (
@@ -282,6 +315,15 @@ class Dashboard:
             return text, kb
         if action == "confirm":
             text = "<b>Запустить автоматизацию?</b>\nБот обработает очередь, включая продажи за время паузы. Возможны списания у поставщиков. Сначала проверьте заказы."
+            if db.get("publish") == "1":
+                text += "\n📤 Возобновится публикация лотов."
+            if (
+                self.c.get("payout", {}).get("mode") == "live"
+                and db.get("payout_pause") != "1"
+            ):
+                text += "\n⚠️ Включён реальный вывод средств по расписанию."
+            if db.get("ai") == "1":
+                text += "\n🤖 Разрешены платные запросы ИИ."
             row(btn("Включить", "on", "success"))
         elif action in ("notices", "alerton", "alertoff"):
             if arg in notices.TOPICS and action in ("alerton", "alertoff"):
@@ -436,6 +478,9 @@ class Dashboard:
                 added = publishing.enqueue(db, section, template, payload, currency)
                 text = f"В очереди новых лотов · {added}. Пропущено повторов · {len(payload) - added}."
                 row(btn("Открыть очередь", "uploads", "primary"))
+            elif kind == "pricing":
+                db.set("pricing:" + target, json.dumps(payload))
+                return self.page("stock")
             elif kind == "expenses":
                 finance.adjust(db, target, payload)
                 return self.page("sale:" + target)
@@ -494,6 +539,7 @@ class Dashboard:
         elif action in ("detach", "remove"):
             if action == "detach":
                 text = f"Снять привязку {escape(arg)}? История сохранится."
+                row(btn("Настроить расходы", "pricing:" + arg))
                 row(btn("Снять привязку", "remove:" + arg, "danger"))
             else:
                 text = (
@@ -606,11 +652,19 @@ class Dashboard:
                     for d, label in ((1, "Сегодня"), (7, "7 дней"), (30, "30 дней"))
                 )
             )
+        elif action == "pricing":
+            p = catalog.products(self.c, db)[arg]
+            if not p.get("source"):
+                raise ValueError
+            self.pending = ("pricing", arg, monotonic() + 300)
+            text = f"<b>{escape(arg)} · Расходы</b>\nПроцент комиссии, закупка за единицу и валюта. Например <code>5;40;RUB</code>. Если продажа уже за вычетом комиссии, введите 0 первым числом."
+            row(btn("‹ Склад", "stock"))
         elif action == "add":
             p = catalog.products(self.c, db)[arg]
             if "panel" in p:
                 raise ValueError
             if p.get("source"):
+                row(btn("Настроить расходы", "pricing:" + arg))
                 row(btn("Снять привязку", "detach:" + arg))
             self.pending = ("add", arg, monotonic() + 300)
             text = f"<b>＋  {escape(p['title'])}</b>\nПришлите коды одним сообщением, каждый с новой строки. Дубликаты пропущу. Для отмены вернитесь в меню."

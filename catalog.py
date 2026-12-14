@@ -43,6 +43,11 @@ def products(c, db):
         ):
             raise ValueError("conflicting rule")
         items[sku] = p
+    for sku, p in tuple(items.items()):
+        if p.get("source"):
+            pricing = db.get("pricing:" + sku)
+            if pricing:
+                items[sku] = {**p, **json.loads(pricing)}
     return items
 
 
@@ -103,5 +108,6 @@ def unbind(db, sku):
     if db.get(f"hidden:{rules[sku]['source']}") == sku or db.count(sku):
         return False
     del rules[sku]
+    db.set("pricing:" + sku, "")
     db.set("bindings", json.dumps(rules))
     return True

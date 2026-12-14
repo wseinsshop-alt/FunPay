@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# The read-only key stays on the server. No incoming SSH connection is needed.
+set -euo pipefail
+umask 077
+export GIT_TERMINAL_PROMPT=0
+export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i /etc/funpay-pulse/github-read'
+base=/opt/funpay-pulse
+repo=$base/remote.git
+if [[ ! -d $repo ]]; then
+    git init --bare --quiet "$repo"
+fi
+url=git@github.com:wseinsshop-alt/FunPay.git
+ref=refs/heads/pulse-deploy
+sha=$(git ls-remote "$url" "$ref" | cut -f1)
+if [[ -z $sha || $sha == "$(cat "$base/current/revision" 2>/dev/null || true)" ]]; then
+    exit 0
+fi
+git -C "$repo" fetch --quiet --no-tags --depth=1 "$url" "$ref" refs/heads/main
+# Only the tested tip of main is eligible. A later push needs a fresh action.
+if [[ $(git -C "$repo" rev-parse FETCH_HEAD) != "$sha" || $(git ls-remote "$url" refs/heads/main | cut -f1) != "$sha" ]]; then
+    echo 'Выбранная версия устарела. Снова запустите Deploy to VPS.'
+    exit 0
+fi
+/usr/local/sbin/funpay-pulse ready
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git -C "$repo" archive "$sha" | tar -xf - -C "$tmp"
+cd "$tmp"
+PULSE_REVISION="$sha" bash install.sh --update

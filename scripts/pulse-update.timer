@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Pulse release branch
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30s
+Unit=pulse-update.service
+
+[Install]
+WantedBy=timers.target

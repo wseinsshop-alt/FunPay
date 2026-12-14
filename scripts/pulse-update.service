@@ -1,0 +1,9 @@
+[Unit]
+Description=Install a tested Pulse release selected on GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pulse-update
+TimeoutStartSec=15min

@@ -41,13 +41,14 @@ def poll(worker, ui):
                 ui.currency = worker.fp.currency.name
             if (
                 now() - int(db.get("catalog", "0")) >= 3600
-                and now() - int(db.get("last_catalog_attempt", "0")) >= 900
-            ):
+                or db.get("refresh_catalog") == "1"
+            ) and now() - int(db.get("last_catalog_attempt", "0")) >= 900:
                 db.set("last_catalog_attempt", now())
                 try:
                     lots = worker.fp.get_user(worker.fp.id).get_common_lots()
                     db.set("catalog_v2", catalog.snapshot(lots))
                     db.set("catalog", now())
+                    db.set("refresh_catalog", 0)
                     db.set("catalog_error", "")
                 except Exception as exc:
                     db.set("catalog_error", type(exc).__name__)
@@ -147,7 +148,20 @@ def main():
     try:
         if bot.get_webhook_info().url:
             raise SystemExit("Используйте токен без webhook.")
-        bot.set_my_commands([BotCommand("start", "Открыть панель управления")])
+        bot.set_my_commands(
+            [
+                BotCommand(cmd, title)
+                for cmd, title in [
+                    ("start", "◆ Главная"),
+                    ("pause", "⏸ Пауза автоматизации"),
+                    ("orders", "Заказы"),
+                    ("stock", "Склад"),
+                    ("profit", "Чистая прибыль"),
+                    ("uploads", "Публикации"),
+                    ("alerts", "Уведомления"),
+                ]
+            ]
+        )
     except Exception as e:
         raise SystemExit(f"Telegram недоступен ({type(e).__name__})") from None
     worker = Worker(c, db, lambda oid: None)

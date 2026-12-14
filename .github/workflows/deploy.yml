@@ -1,0 +1,25 @@
+name: Deploy to VPS
+on: workflow_dispatch
+permissions:
+  actions: read
+  contents: write
+concurrency: pulse-vps-release
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark tested main revision for VPS pickup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/actions/workflows/check.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" --jq '.workflow_runs[0].conclusion')" = success
+          if gh api "$repo/git/ref/heads/pulse-deploy" --silent 2>/dev/null; then
+            gh api --method PATCH "$repo/git/refs/heads/pulse-deploy" -f sha="$GITHUB_SHA" -F force=false --silent
+          else
+            gh api --method POST "$repo/git/refs" -f ref=refs/heads/pulse-deploy -f sha="$GITHUB_SHA" --silent
+          fi
+          echo "Версия $GITHUB_SHA отмечена. Установку проверьте на сервере." >> "$GITHUB_STEP_SUMMARY"

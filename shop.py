@@ -417,7 +417,7 @@ class Worker:
                 "stock",
             )
             self.db.set(key, "" if restore else sku)
-            self.db.set("catalog", 0)
+            self.db.set("refresh_catalog", 1)
             self.db.set(f"check:{lot}", 0)
         elif restore:
             self.db.set(key, "")

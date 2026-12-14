@@ -62,7 +62,8 @@ def main():
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "action", choices=["doctor", "backup", "check", "stock", "unlock-payout"]
+        "action",
+        choices=["doctor", "backup", "check", "stock", "unlock-payout", "ready"],
     )
     parser.add_argument("sku", nargs="?")
     args = parser.parse_args()
@@ -77,7 +78,15 @@ def main():
         raise SystemExit("База ещё не создана.")
     db = Store(file)
     products = catalog.products(c, db)
-    if args.action == "unlock-payout":
+    if args.action == "ready":
+        if (
+            db.get("run") == "1"
+            or db.rows("SELECT 1 FROM sales WHERE state='sending'")
+            or db.rows("SELECT 1 FROM payouts WHERE state='pending'")
+        ):
+            raise SystemExit("Обновление отложено. Поставьте бота на паузу.")
+        print("✓ Магазин на паузе")
+    elif args.action == "unlock-payout":
         if db.get("run") == "1" or db.rows(
             "SELECT 1 FROM payouts WHERE state='pending'"
         ):

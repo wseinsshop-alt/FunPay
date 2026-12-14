@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 022
 cd "$(dirname "$0")"
 trap 'printf "\n✗ Ошибка на строке %s. Проверьте вывод выше.\n" "$LINENO" >&2' ERR
 printf '\033[1;36m\n  ◆  P U L S E    /    FUNPAY\n  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
@@ -26,7 +27,7 @@ python3 configure.py "$conf"
 chmod 600 "$conf"
 printf '\n  03 / 04   Подготовка новой версии\n'
 release=$(mktemp -d "$base/release.XXXXXXXX")
-install -m 644 main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
+install -m 644 catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
 install -Dm755 scripts/deps.sh "$release/scripts/deps.sh"
 chmod 755 "$release"
 "$release/scripts/deps.sh"

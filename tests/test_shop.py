@@ -320,3 +320,63 @@ def test_wizard(monkeypatch, tmp_path):
     )
     path.write_text(example)
     assert len(read(path)["products"]) == 3
+
+
+def test_telegram_binding(w):
+    import catalog
+    from shop import now
+
+    lot = Obj(
+        title="Pass",
+        id=842,
+        subcategory=Obj(id=4, category=Obj(id=18, name="Game")),
+        auto=False,
+        price=99,
+        currency=enums.Currency.RUB,
+    )
+    w.c["products"] = {}
+    w.db.set("catalog_v2", catalog.snapshot([lot]))
+    w.db.set("catalog", now())
+    key = catalog.listings(w.db)[0]["key"]
+    assert catalog.bind(w.c, w.db, key, True) is None
+    w.db.set("run", 0)
+    ui = Dashboard(w.c, w.db, telebot.TeleBot("1234:" + "A" * 35, threaded=False))
+    assert key in ui.page("lots")[1].to_json()
+    assert (
+        "Привязать" in ui.page("lot:" + key)[0]
+        or "bind:" in ui.page("lot:" + key)[1].to_json()
+    )
+    ui.page("raise:" + key)
+    assert 18 in catalog.categories(w.c, w.db)
+    ui.page("lower:" + key)
+    ui.page("bind:" + key)
+    assert "fp842" in catalog.products(w.c, w.db)
+    w.db.add("fp842", ["pass123"])
+    assert not catalog.unbind(w.db, "fp842")
+    w.db.set("run", 1)
+    w.sync()
+    assert state(w) == "done" and w.db.count("fp842") == 0
+    assert 18 not in catalog.categories(w.c, w.db)
+    w.db.set("run", 0)
+    assert catalog.unbind(w.db, "fp842")
+
+
+def test_duplicate_binding(w):
+    import catalog
+
+    lot = Obj(
+        title="Code",
+        id=842,
+        subcategory=Obj(id=4, category=Obj(id=18, name="Game")),
+        auto=False,
+        price=99,
+        currency=enums.Currency.RUB,
+    )
+    w.db.set("catalog_v2", catalog.snapshot([lot, lot]))
+    w.db.set("run", 0)
+    key = catalog.listings(w.db)[0]["key"]
+    assert not catalog.bind(w.c, w.db, key, True)
+    lot.auto = True
+    w.db.set("catalog_v2", catalog.snapshot([lot]))
+    assert not catalog.bind(w.c, w.db, key, True)
+    assert not catalog.bind(w.c, w.db, catalog.listings(w.db)[0]["key"], True)

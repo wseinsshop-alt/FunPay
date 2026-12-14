@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import requests
 
+import catalog
 import kosell
 from settings import positive, valid_url
 
@@ -165,7 +166,7 @@ class Worker:
         qty = order.amount
         match = [
             (k, p)
-            for k, p in self.c["products"].items()
+            for k, p in catalog.products(self.c, self.db).items()
             if order.subcategory
             and order.subcategory.type.name == "COMMON"
             and p["section"] == order.subcategory.id
@@ -174,6 +175,21 @@ class Worker:
         if len(match) != 1 or not positive(qty):
             return self.finish(oid, "review", "Проверьте правило и количество")
         sku, p = match[0]
+        if p.get("source"):
+            choices = [
+                lot
+                for lot in catalog.listings(self.db)
+                if lot["section"] == p["section"] and lot["title"] == p["title"]
+            ]
+            if (
+                len(choices) != 1
+                or choices[0]["id"] != p["source"]
+                or choices[0]["auto"]
+                or now() - int(self.db.get("catalog", 0)) > 7200
+            ):
+                return self.finish(
+                    oid, "review", "Нужна актуальная уникальная привязка"
+                )
         panel = p.get("panel")
         if panel == "kosell":
             if qty * p["hours"] > p["limit"]:
@@ -351,13 +367,13 @@ class Worker:
                 self.db.rows(
                     "UPDATE sales SET note='Статус недоступен' WHERE id=?", r["id"]
                 )
-        for sku, p in self.c["products"].items():
+        for sku, p in catalog.products(self.c, self.db).items():
             if "lot" in p and self.db.get("run") == "1":
                 try:
                     self.visibility(sku, p)
                 except Exception:
                     self.db.set(f"issue:{p['lot']}", "Ошибка синхронизации лота")
-        for game in self.c["categories"]:
+        for game in catalog.categories(self.c, self.db):
             if self.db.get("run") == "1" and not self.db.rows(
                 "SELECT 1 FROM boosts WHERE game=? AND due>?", game, now()
             ):

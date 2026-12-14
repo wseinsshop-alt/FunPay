@@ -1,6 +1,5 @@
 import argparse
 import fcntl
-import json
 import logging
 import os
 import threading
@@ -11,6 +10,7 @@ import telebot
 from FunPayAPI import Account
 from telebot.types import BotCommand
 
+import catalog
 from dashboard import Dashboard
 from settings import read
 from shop import Store, Worker, now
@@ -28,32 +28,24 @@ def poll(worker):
                     max_retries=0,
                     wait_on_429=False,
                 ).get()
+            if (
+                now() - int(db.get("catalog", "0")) >= 3600
+                and now() - int(db.get("last_catalog_attempt", "0")) >= 60
+            ):
+                db.set("last_catalog_attempt", now())
+                try:
+                    lots = worker.fp.get_user(worker.fp.id).get_common_lots()
+                    db.set("catalog_v2", catalog.snapshot(lots))
+                    db.set("catalog", now())
+                    db.set("catalog_error", "")
+                except Exception as exc:
+                    db.set("catalog_error", type(exc).__name__)
             worker.sync()
             db.set("error", "")
         except Exception as exc:
             print("FunPay sync:", type(exc).__name__, flush=True)
             db.set("error", type(exc).__name__)
             worker.fp = None
-        if worker.fp and now() - int(db.get("catalog", "0")) >= 3600:
-            db.set("catalog", now())
-            try:
-                lots = worker.fp.get_user(worker.fp.id).get_common_lots()
-                db.set(
-                    "lots",
-                    json.dumps(
-                        [
-                            (
-                                lot.subcategory.category.id,
-                                lot.subcategory.id,
-                                lot.title or "",
-                                f"{lot.price} {lot.currency.name}",
-                            )
-                            for lot in lots
-                        ]
-                    ),
-                )
-            except Exception as exc:
-                print("Catalog:", type(exc).__name__, flush=True)
         time.sleep(c["interval"])
 
 
@@ -77,6 +69,7 @@ def main():
     lock = (folder / "run.lock").open("w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db = Store(folder / "pulse.sqlite")
+    catalog.products(c, db)
     db.rows(
         "UPDATE sales SET state='unknown',note='Запуск после сбоя' WHERE state='sending'"
     )

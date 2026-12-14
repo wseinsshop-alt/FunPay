@@ -1,9 +1,9 @@
-import json
 from datetime import UTC, datetime
 from html import escape
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import catalog
 import kosell
 from shop import api, now
 
@@ -120,6 +120,11 @@ class Dashboard:
                 )
             db.set("run", int(action == "on"))
             action = "home"
+        if action == "refresh":
+            db.set("catalog", 0)
+            return "Обновление запланировано на ближайший цикл.", kb.row(
+                btn("‹ Витрина", "lots")
+            )
         if action == "home":
             run = db.get("run") == "1"
             counts = {
@@ -152,10 +157,63 @@ class Dashboard:
         if action == "confirm":
             text = "<b>Запустить автоматизацию?</b>\nБот обработает очередь, включая продажи за время паузы. Возможны списания у поставщиков. Сначала проверьте заказы."
             row(btn("Включить", "on", "success"))
+        elif action in ("lot", "raise", "lower", "bind", "hide"):
+            lot = catalog.find(db, arg)
+            if not lot:
+                return "Витрина изменилась. Выберите лот заново.", kb.row(
+                    btn("‹ Витрина", "lots")
+                )
+            game = lot["game"]
+            if action in ("raise", "lower"):
+                db.set(f"raise:{game}", int(action == "raise"))
+            if action in ("bind", "hide"):
+                sku = catalog.bind(self.c, db, arg, action == "hide")
+                if not sku:
+                    return (
+                        "Нужны пауза, уникальное название и свободная привязка.",
+                        kb.row(btn("‹ Витрина", "lots")),
+                    )
+                text = f"<b>Склад {sku} создан</b>\nЗагрузите коды до включения автоматизации."
+                row(btn("＋ Пополнить", "add:" + sku, "success"))
+            else:
+                text = f"<b>{escape(lot['title'][:240])}</b>\n{escape(lot['name'])}   ·   {escape(lot['price'])}\nИгра {game}   /   раздел {lot['section']}   /   лот {lot['id']}"
+                row(
+                    InlineKeyboardButton(
+                        "Открыть на FunPay ↗",
+                        url=f"https://funpay.com/lots/offer?id={lot['id']}",
+                    )
+                )
+                if game in catalog.categories(self.c, db):
+                    row(btn("Отключить поднятие игры", "lower:" + arg))
+                else:
+                    row(btn("Поднимать все лоты игры", "raise:" + arg, "primary"))
+                if catalog.eligible(self.c, db, lot):
+                    if db.get("run") == "1":
+                        text += "\n\nДля привязки склада поставьте бота на паузу."
+                    else:
+                        text += "\n\nСклад выдаёт один код за единицу по совпадению раздела и названия. С автоскрытием бот уберёт пустой лот и вернёт после пополнения."
+                        row(btn("Привязать склад", "bind:" + arg))
+                        row(btn("Привязать с автоскрытием", "hide:" + arg))
+                elif lot["auto"]:
+                    text += "\n\nВстроенная выдача FunPay включена."
+                else:
+                    text += "\n\nПривязка уже существует или название не уникально."
+            row(btn("‹ Витрина", "lots"))
+        elif action in ("detach", "remove"):
+            if action == "detach":
+                text = f"Снять привязку {escape(arg)}? История сохранится."
+                row(btn("Снять привязку", "remove:" + arg, "danger"))
+            else:
+                text = (
+                    "Привязка снята."
+                    if catalog.unbind(db, arg)
+                    else "Нужны пауза, пустой склад и отсутствие автоскрытия лота."
+                )
+            row(btn("‹ Склад", "stock"))
         elif action in ("orders", "attention", "stock", "lots"):
             offset = int(arg or 0)
             if action == "stock":
-                items = list(self.c["products"].items())
+                items = list(catalog.products(self.c, db).items())
                 text = "<b>📦  Склад</b>\nВыберите товар для пополнения. 🟠 — низкий остаток."
                 for sku, p in items[offset : offset + 7]:
                     if "panel" in p:
@@ -175,11 +233,18 @@ class Dashboard:
                             )
                         )
             elif action == "lots":
-                items = json.loads(db.get("lots", "[]"))
-                text = "<b>↗  Витрина FunPay</b>\nИгра / раздел · обновление раз в час"
-                for game, section, title, price in items[offset : offset + 7]:
-                    text += f"\n\n<code>{game} / {section}</code>   ·   {escape(price)}\n{escape(title[:90])}"
-                row(btn("Расписание поднятий", "boost"))
+                items = catalog.listings(db)
+                text = f"<b>↗  Витрина FunPay</b>   ·   {len(items)}\n{stamp(db.get('catalog'))} UTC\nВыберите лот для привязки склада и поднятия."
+                if db.get("catalog_error"):
+                    text += "\n⚠️ Не удалось обновить витрину."
+                for lot in items[offset : offset + 7]:
+                    row(
+                        btn(
+                            f"{lot['price']}  ·  {lot['title'][:32]}",
+                            "lot:" + lot["key"],
+                        )
+                    )
+                row(btn("Поднятия", "boost"), btn("↻ Обновить", "refresh"))
             else:
                 clause = " WHERE " + ATTENTION if action == "attention" else ""
                 items = db.rows(
@@ -207,15 +272,17 @@ class Dashboard:
                 row(*nav)
         elif action == "boost":
             text = "<b>Поднятие лотов</b>   /   UTC"
-            for game in self.c["categories"][:40]:
+            for game in catalog.categories(self.c, db)[:40]:
                 r = db.rows("SELECT * FROM boosts WHERE game=?", game)
                 text += f"\n{game}  ·  " + (
                     r[0]["note"] + " → " + stamp(r[0]["due"]) if r else "В планах"
                 )
-            if not self.c["categories"]:
-                text += "\nДобавьте ID игр в categories в config.toml."
+            if not catalog.categories(self.c, db):
+                text += "\nВыберите игру через раздел «Лоты»."
         elif action == "panels":
             text = "<b>🔌  Поставщики</b>\nБаланс по запросу"
+            if not self.c["panels"]:
+                text += "\nДобавьте ключи поставщиков в config.toml на VPS."
             for name in self.c["panels"]:
                 row(btn(name, "balance:" + name))
         elif action == "balance" and arg == "kosell":
@@ -246,9 +313,11 @@ class Dashboard:
             ):
                 text += f"\n\n<b>{total:,.2f} {escape(cur)}</b>   ·   {n} заказов"
         elif action == "add":
-            p = self.c["products"][arg]
+            p = catalog.products(self.c, db)[arg]
             if "panel" in p:
                 raise ValueError
+            if p.get("source"):
+                row(btn("Снять привязку", "detach:" + arg))
             self.pending = arg
             text = f"<b>＋  {escape(p['title'])}</b>\nПришлите коды одним сообщением, каждый с новой строки. Дубликаты пропущу. Для отмены вернитесь в меню."
         elif action in ("sale", "queue", "manual", "ask"):
@@ -271,7 +340,7 @@ class Dashboard:
             if r["sku"] and not r["provider"]:
                 n = db.count(r["sku"])
                 text += f"\n{r['sku']} · осталось {n}"
-                if n <= self.c["products"].get(r["sku"], {}).get("low", 3):
+                if n <= catalog.products(self.c, db).get(r["sku"], {}).get("low", 3):
                     text += " 🟠"
             row(
                 InlineKeyboardButton(

@@ -71,26 +71,37 @@ class Store:
             db.executescript(finance.SCHEMA)
 
     @contextmanager
-    def tx(self):
+    def tx(self, *, immediate=True):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             with db:
-                db.execute("BEGIN IMMEDIATE")
+                if immediate:
+                    db.execute("BEGIN IMMEDIATE")
                 yield db
         finally:
             db.close()
 
     def rows(self, sql, *params):
-        with self.tx() as db:
+        # A standalone statement is atomic. Readers need no reserved writer lock.
+        with self.tx(immediate=False) as db:
             return db.execute(sql, params).fetchall()
+
+    def settings(self, *keys):
+        marks = ",".join("?" for _ in keys)
+        return dict(self.rows(f"SELECT k,v FROM meta WHERE k IN ({marks})", *keys))
 
     def get(self, k, default=""):
         r = self.rows("SELECT v FROM meta WHERE k=?", k)
         return r[0][0] if r else default
 
     def set(self, k, v):
-        self.rows("INSERT OR REPLACE INTO meta VALUES(?,?)", k, str(v))
+        self.rows(
+            """INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE
+               SET v=excluded.v WHERE meta.v IS NOT excluded.v""",
+            k,
+            str(v),
+        )
 
     def alert(self, topic, body, action="home"):
         if notices.enabled(self, topic):

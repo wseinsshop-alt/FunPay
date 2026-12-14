@@ -40,10 +40,13 @@ def poll(worker, ui):
                     if s.type.name == "COMMON"
                 }
                 ui.currency = worker.fp.currency.name
+            catalog_meta = db.settings(
+                "catalog", "refresh_catalog", "last_catalog_attempt"
+            )
             if (
-                now() - int(db.get("catalog", "0")) >= 3600
-                or db.get("refresh_catalog") == "1"
-            ) and now() - int(db.get("last_catalog_attempt", "0")) >= 900:
+                now() - int(catalog_meta.get("catalog", "0")) >= 3600
+                or catalog_meta.get("refresh_catalog") == "1"
+            ) and now() - int(catalog_meta.get("last_catalog_attempt", "0")) >= 900:
                 db.set("last_catalog_attempt", now())
                 try:
                     lots = worker.fp.get_user(worker.fp.id).get_common_lots()
@@ -58,7 +61,7 @@ def poll(worker, ui):
                 next_orders = time.monotonic() + c["interval"]
             if db.get("error"):
                 db.alert("system", "✓ Синхронизация FunPay восстановлена.", "status")
-            db.set("error", "")
+                db.set("error", "")
             if publishing.running(db) and time.monotonic() >= next_publish:
                 renewals.prepare(c, db, worker.fp)
                 publishing.step(

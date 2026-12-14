@@ -59,17 +59,20 @@ def watch(ui):
     while True:
         try:
             now = int(time.time())
-            last = int(db.get("sync", start))
-            if now - last > max(600, ui.c["interval"] * 3) and not db.get("stale"):
+            snapshot = db.settings("sync", "stale", "watch_due")
+            last = int(snapshot.get("sync", start))
+            if now - last > max(600, ui.c["interval"] * 3) and not snapshot.get(
+                "stale"
+            ):
                 db.alert(
                     "system",
                     "🔴 Заказы давно не синхронизировались. Проверьте соединение FunPay.",
                     "status",
                 )
                 db.set("stale", 1)
-            if now - last <= ui.c["interval"] and db.get("stale"):
+            if now - last <= ui.c["interval"] and snapshot.get("stale"):
                 db.set("stale", "")
-            if now >= int(db.get("watch_due", 0)):
+            if now >= int(snapshot.get("watch_due", 0)):
                 db.set("watch_due", now + 60)
                 if db.get("run") == "1":
                     with db.tx() as conn:

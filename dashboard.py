@@ -41,6 +41,43 @@ def allowed(owner, chat, user):
     return chat.type == "private" and chat.id == user.id == owner
 
 
+def report_text(db, days):
+    if days not in (1, 7, 30):
+        raise ValueError
+    today = now() // 86400
+    first = today - days + 1
+    since = first * 86400
+    lines = [f"<b>📊  Выдачи   /   {stamp(since)[:5]} — {stamp(now())[:5]} UTC</b>"]
+    counts = dict(
+        db.rows(
+            "SELECT created/86400,count(*) FROM sales WHERE state='done' AND created>=? GROUP BY 1",
+            since,
+        )
+    )
+    values = [counts.get(d, 0) for d in range(first, today + 1)]
+    peak = max(values)
+    if not peak:
+        return lines[0] + "\n\nЗа этот период ещё нет выполненных заказов."
+    if days > 1:
+        chart = "".join("▁▂▃▄▅▆▇█"[int(7 * v / peak)] if v else "·" for v in values)
+        lines.append(f"\n<code>{chart}</code>\nМаксимум за день  ·  {peak}")
+    for cur, n, total in db.rows(
+        "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency",
+        since,
+    ):
+        lines.append(
+            f"\n<b>{total:,.2f} {escape(cur)}</b>   ·   {n} шт.\nСредний чек   {total / n:,.2f} {escape(cur)}"
+        )
+    lines.append("\n<b>Лидеры по числу заказов</b>")
+    for sku, n in db.rows(
+        "SELECT sku,count(*) FROM sales WHERE state='done' AND created>=? GROUP BY sku ORDER BY 2 DESC,sku LIMIT 5",
+        since,
+    ):
+        lines.append(f"<code>{escape(sku or '—')}</code>   ·   {n}")
+    lines.append("\nПо дате обнаружения заказа, без вычета возвратов и затрат.")
+    return "\n".join(lines)
+
+
 class Dashboard:
     def __init__(self, c, db, bot):
         self.c, self.db, self.bot, self.owner = c, db, bot, c["owner"]
@@ -144,6 +181,9 @@ class Dashboard:
                 )
             db.set("run", int(action == "on"))
             action = "home"
+        if action == "ack":
+            db.set("alert_failed", "")
+            action = "home"
         if action == "refresh":
             db.set("catalog", 0)
             return "Обновление запланировано на ближайший цикл.", kb.row(
@@ -161,10 +201,17 @@ class Dashboard:
             )
             text += f"\n\n<b>{counts.get('new', 0)}</b> в очереди   ·   <b>{needs}</b> проверить\n<b>{counts.get('done', 0)}</b> выполнено   ·   <b>{counts.get('panel', 0)}</b> у поставщика"
             text += f"\n\nОбновлено  <code>{stamp(db.get('sync'))}</code> UTC"
+            if not db.get("sync"):
+                text += (
+                    "\n\nПервый шаг · дождитесь связи с FunPay, затем откройте «Лоты»."
+                )
+            elif not catalog.products(self.c, db) and not run:
+                text += "\n\nНастройка · откройте «Лоты», чтобы привязать первый склад."
             if db.get("error"):
                 text += "\n⚠️ FunPay недоступен. Проверьте авторизацию и сеть."
             if db.get("alert_failed"):
                 text += "\n⚠️ Сбой уведомления " + stamp(db.get("alert_failed"))
+                row(btn("Отметить сбой прочитанным", "ack"))
             row(
                 btn(f"🔎 Проверить · {needs}", "attention", "primary"),
                 btn("🧾 Заказы", "orders"),
@@ -389,12 +436,14 @@ class Dashboard:
             data = api(self.c["panels"][arg], "balance")
             text = f"<b>{escape(arg)}</b>\n{escape(str(data['balance']))} {escape(data['currency'])}"
         elif action == "stats":
-            text = "<b>📊  За последние 7 дней</b>\nСумма выполненных ботом заказов по дате обнаружения, без учёта возвратов и затрат."
-            for cur, n, total in db.rows(
-                "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency",
-                now() - 604800,
-            ):
-                text += f"\n\n<b>{total:,.2f} {escape(cur)}</b>   ·   {n} заказов"
+            days = int(arg or 7)
+            text = report_text(db, days)
+            row(
+                *(
+                    btn(label, f"stats:{d}", "primary" if days == d else None)
+                    for d, label in ((1, "Сегодня"), (7, "7 дней"), (30, "30 дней"))
+                )
+            )
         elif action == "add":
             p = catalog.products(self.c, db)[arg]
             if "panel" in p:

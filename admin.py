@@ -10,12 +10,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import telebot
-from FunPayAPI import Account
 
 import catalog
 import kosell
 from settings import read
-from shop import Store, api
+from shop import Store, api, connect
 
 
 def backup(source, folder):
@@ -45,9 +44,7 @@ def doctor(c):
     if bot.get_webhook_info().url:
         raise SystemExit("✗ Для этого токена включён webhook.")
     print("✓ Telegram @" + bot.get_me().username)
-    fp = Account(
-        c["golden_key"], c["user_agent"], locale="ru", max_retries=0, wait_on_429=False
-    ).get()
+    fp = connect(c)
     fp.get_sales(state="paid")
     print(f"✓ FunPay ID {fp.id} · заказы доступны")
     for name, p in c["panels"].items():

@@ -1,8 +1,10 @@
 import sqlite3
 import time
 from contextlib import contextmanager
+from urllib.parse import urljoin, urlsplit
 
 import requests
+from FunPayAPI import Account
 
 import catalog
 import kosell
@@ -11,6 +13,24 @@ from settings import positive, valid_url
 
 def now():
     return int(time.time())
+
+
+def check_location(response, **kwargs):
+    if response.is_redirect:
+        dest = urlsplit(urljoin(response.url, response.headers["location"]))
+        if dest.scheme != "https" or dest.netloc != "funpay.com":
+            raise ValueError("unexpected redirect")
+        if response.request.method != "GET":
+            raise ValueError("unexpected POST redirect")
+    return response
+
+
+def connect(c):
+    fp = Account(
+        c["golden_key"], c["user_agent"], locale="ru", max_retries=0, wait_on_429=False
+    )
+    fp.session.hooks["response"].append(check_location)
+    return fp.get()
 
 
 class Store:
@@ -64,13 +84,14 @@ class Store:
         )[0][0]
 
     def ingest(self, sales, account):
+        added = []
         with self.tx() as db:
             bound = db.execute("SELECT v FROM meta WHERE k='account'").fetchone()
             if bound and bound[0] != str(account):
                 raise ValueError("wrong account")
             for s in sales:
                 if s.status.name == "PAID":
-                    db.execute(
+                    result = db.execute(
                         """INSERT OR IGNORE INTO sales(id,title,buyer,state,created,price,currency)
                     VALUES(?,?,?,?,?,?,?)""",
                         (
@@ -83,6 +104,8 @@ class Store:
                             s.currency.name,
                         ),
                     )
+                    if result.rowcount and bound:
+                        added.append(s.id)
                 else:
                     db.execute(
                         "UPDATE sales SET state='stop',note=? WHERE id=? AND state IN ('new','empty','review')",
@@ -91,6 +114,12 @@ class Store:
             db.execute(
                 "INSERT OR IGNORE INTO meta VALUES('account',?)", (str(account),)
             )
+
+        return added
+
+    def recover(self):
+        return self.rows("""UPDATE sales SET state='unknown',note='Запуск после сбоя'
+            WHERE state='sending' RETURNING id""")
 
     def reserve(self, oid, sku, qty, panel):
         # Commit before the first irreversible request. Never recycle uncertain deliveries.
@@ -276,7 +305,10 @@ class Worker:
             return self.rental(r)
         result = api(self.c["panels"][r["provider"]], "status", order=r["external"])
         status = result["status"].lower()
-        if status == "completed":
+        if status in ("pending", "processing", "in progress", "inprogress", "queued"):
+            if r["note"]:
+                self.db.rows("UPDATE sales SET note='' WHERE id=?", r["id"])
+        elif status == "completed":
             self.finish(r["id"], "done", "Панель завершила заказ")
         elif status in (
             "partial",
@@ -287,6 +319,8 @@ class Worker:
             "error",
         ):
             self.finish(r["id"], "unknown", status)
+        else:
+            self.finish(r["id"], "unknown", "Неизвестный ответ панели")
 
     def boost(self, game):
         try:
@@ -344,13 +378,17 @@ class Worker:
                 break
         else:
             raise RuntimeError("pagination")
-        self.db.ingest(sales, self.fp.id)
+        added = self.db.ingest(sales, self.fp.id)
         self.db.set("sync", now())
         if self.db.get("run") != "1":
+            for oid in added:
+                self.notify(oid)
             return
         for r in self.db.rows(
             "SELECT * FROM sales WHERE state='new' ORDER BY rowid LIMIT 20"
         ):
+            if self.db.get("run") != "1":
+                break
             try:
                 self.deliver(r)
             except Exception:
@@ -361,12 +399,16 @@ class Worker:
                 )
                 self.notify(r["id"])
         for r in self.db.rows("SELECT * FROM sales WHERE state='panel'"):
+            if self.db.get("run") != "1":
+                break
             try:
                 self.track(r)
             except Exception:
                 self.db.rows(
                     "UPDATE sales SET note='Статус недоступен' WHERE id=?", r["id"]
                 )
+                if r["note"] != "Статус недоступен":
+                    self.notify(r["id"])
         for sku, p in catalog.products(self.c, self.db).items():
             if "lot" in p and self.db.get("run") == "1":
                 try:

@@ -462,3 +462,99 @@ def test_consistent_backup(w, tmp_path):
     assert copy.count("test") == 1
     assert copy.rows("SELECT state FROM sales")[0][0] == "done"
     assert file.stat().st_mode & 0o077 == 0
+
+
+def test_interrupted_delivery(w):
+    w.db.ingest(w.fp.get_sales.return_value[1], 42)
+    assert w.db.reserve("ABC", "test", 1, None) == ["key1"]
+    db = Store(w.db.path)
+    assert db.recover()[0][0] == "ABC"
+    assert db.recover() == []
+    w.sync()
+    w.fp.send_message.assert_not_called()
+    assert state(w) == "unknown" and db.count("test") == 1
+
+
+def test_paused_alert_once(w):
+    w.db.set("run", 0)
+    w.sync()
+    w.sync()
+    w.notify.assert_called_once_with("ABC")
+
+
+def test_redirect_policy():
+    from shop import check_location
+
+    r = Obj(
+        is_redirect=True,
+        url="https://funpay.com/",
+        headers={"location": "https://example.net/"},
+        request=Obj(method="GET"),
+    )
+    with pytest.raises(ValueError):
+        check_location(r)
+    r.headers["location"] = "/en/"
+    assert check_location(r) is r
+    r.request.method = "POST"
+    with pytest.raises(ValueError):
+        check_location(r)
+
+
+def test_weekly_report(w):
+    from dashboard import report_text
+
+    w.sync()
+    w.db.rows(
+        "INSERT INTO sales(id,sku,state,currency,created,price) VALUES('DEF','day','done','USD',strftime('%s','now'),50)"
+    )
+    w.db.rows(
+        "INSERT INTO sales(id,sku,state,currency,created,price) VALUES('H','old','done','USD',1,5000)"
+    )
+    text = report_text(w.db, 7)
+    assert "99.00 RUB" in text and "50.00 USD" in text and "5000" not in text
+    assert "█" in text
+
+
+def test_supplier_timeout_no_double_spend(w, monkeypatch):
+    w.c["panels"]["a"] = dict(url="https://panel.example/api/v2", key="test")
+    w.c["products"]["test"].update(
+        panel="a",
+        service=2,
+        units=10,
+        limit=20,
+        field="player",
+        hosts=["target.example"],
+    )
+    w.fp.get_order.return_value.player = "https://target.example/page"
+    post = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr("requests.post", post)
+    w.sync()
+    w.sync()
+    post.assert_called_once()
+    assert state(w) == "unknown"
+
+
+def test_cooldown_survives_restart(w):
+    from shop import now
+
+    err = ValueError()
+    err.wait_time = 9500
+    w.fp.raise_lots.side_effect = err
+    w.sync()
+    assert w.db.rows("SELECT due FROM boosts")[0][0] >= now() + 9500
+    w.db = Store(w.db.path)
+    w.sync()
+    w.fp.raise_lots.assert_called_once()
+
+
+def test_kosell_limit(w, monkeypatch):
+    w.c["panels"]["kosell"] = {"key": "fake"}
+    w.c["products"]["test"].update(
+        panel="kosell", product_id=7, hours=2, limit=4, currency="RUB", max_price=100
+    )
+    w.fp.get_order.return_value.amount = 3
+    req = Mock()
+    monkeypatch.setattr("requests.request", req)
+    w.sync()
+    assert state(w) == "review"
+    req.assert_not_called()

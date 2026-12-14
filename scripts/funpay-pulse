@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /opt/funpay-pulse/current
+export PYTHONPATH="$PWD/.vendor"
+exec .venv/bin/python -B admin.py "$@"

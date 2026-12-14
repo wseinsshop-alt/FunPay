@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: bash -n install.sh && bash -n scripts/deps.sh
+      - run: shellcheck install.sh scripts/deps.sh scripts/funpay-pulse
       - run: ./scripts/deps.sh
       - run: .venv/bin/pip install pytest ruff==0.17.7
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .

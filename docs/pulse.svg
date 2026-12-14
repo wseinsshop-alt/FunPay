@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="432" viewBox="0 0 1180 432" role="img" aria-labelledby="title description">
+<title id="title">Pulse для FunPay</title>
+<desc id="description">Пример главного меню Telegram с кнопками склада, лотов, отчётов и заказов</desc>
+<defs>
+ <linearGradient id="bg" x2="1" y2=".5"><stop stop-color="#081222"/><stop offset="1" stop-color="#112949"/></linearGradient>
+ <radialGradient id="light"><stop stop-color="#12d8b8" stop-opacity=".46"/><stop offset="1" stop-color="#199ccd" stop-opacity="0"/></radialGradient>
+ <linearGradient id="mint" x1="0" x2="1" y2="1"><stop stop-color="#a8ffe1"/><stop offset="1" stop-color="#20dbba"/></linearGradient>
+ <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#90d5ed" opacity=".12"/></pattern>
+ <clipPath id="frame"><rect width="1180" height="432" rx="28"/></clipPath>
+ <path id="wave" d="M-50 355C190 213 366 550 606 300S824 78 900 142S1134 364 1248 40" fill="none" stroke="#64ffe8" stroke-width="1"/>
+ <g id="band"><use href="#wave"/><use href="#wave" y="6"/><use href="#wave" y="12"/><use href="#wave" y="18"/><use href="#wave" y="24"/></g>
+ <rect id="key" width="172" height="36" rx="9" fill="#263e56"/>
+</defs>
+<g clip-path="url(#frame)" font-family="DejaVu Sans, Arial, sans-serif" fill="#f3faff">
+ <rect width="1180" height="432" fill="url(#bg)"/>
+ <ellipse cx="858" cy="210" rx="500" ry="426" fill="url(#light)"/>
+ <rect width="1180" height="432" fill="url(#grid)"/>
+ <g opacity=".24"><use href="#band"/><use href="#band" y="30"/><use href="#band" y="60"/></g>
+ <g transform="translate(67 73)">
+  <rect width="50" height="50" rx="15" fill="url(#mint)"/>
+  <path d="M9 26h8l6-14 6 26 5-12h7" fill="none" stroke="#092236" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+  <text x="70" y="32" font-weight="bold" letter-spacing="3.2" font-size="16" fill="#7cf7db">FUNPAY  /  TELEGRAM</text>
+  <text x="-5" y="151" font-size="101" font-weight="bold" letter-spacing="-5">Pulse</text>
+  <text y="204" font-size="29" font-weight="bold">Магазин под рукой</text>
+  <text y="243" font-size="19" fill="#bcd1ec">Заказы, выдача и продвижение лотов</text>
+ </g>
+ <g transform="translate(696 24)">
+  <rect x="7" y="8" width="390" height="384" rx="25" fill="#020b17" opacity=".42"/>
+  <rect width="390" height="384" rx="25" fill="#0b1727" stroke="#59839c"/>
+  <rect x="17" y="17" width="356" height="127" rx="14" fill="#182c40"/>
+  <text x="35" y="46" font-weight="bold" font-size="16">◆  PULSE   /   FUNPAY</text>
+  <circle cx="41" cy="69" r="5" fill="#58e8b3"/>
+  <text x="54" y="74" font-size="14" fill="#75f4c9">Автоматизация включена</text>
+  <g font-size="14" fill="#e1edfc"><text x="35" y="103">3 в очереди   ·   1 проверить</text><text x="35" y="125">84 выполнено   ·   2 у поставщика</text></g>
+  <g transform="translate(17 153)" font-size="14" text-anchor="middle" font-weight="bold">
+   <rect width="172" height="36" rx="9" fill="#3478cc"/><use href="#key" x="184"/>
+   <text x="86" y="23">Проверить · 1</text><text x="270" y="23">Заказы</text>
+   <use href="#key" y="43"/><use href="#key" x="184" y="43"/>
+   <text x="86" y="66">Склад</text><text x="270" y="66">↗  Лоты</text>
+   <use href="#key" y="86"/><use href="#key" x="184" y="86"/>
+   <text x="86" y="109">Отчёт</text><text x="270" y="109">Панели</text>
+   <use href="#key" y="129"/><use href="#key" x="184" y="129"/>
+   <text x="86" y="152">Входящие · 4</text><text x="270" y="152">Система</text>
+   <rect y="172" width="172" height="36" rx="9" fill="#763849"/><use href="#key" x="184" y="172"/>
+   <text x="86" y="195">Пауза</text><text x="270" y="195">↻  Обновить</text>
+  </g>
+ </g>
+</g>
+</svg>

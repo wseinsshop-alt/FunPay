@@ -450,3 +450,15 @@ def test_auth_real_dispatch(w):
         bot.process_new_updates([Update.de_json(payload)])
     bot.send_message.assert_called_once()
     assert bot.send_message.call_args.args[0] == 77
+
+
+def test_consistent_backup(w, tmp_path):
+    from admin import backup
+
+    w.sync()
+    file = backup(w.db.path, tmp_path / "backup")
+    copy = Store(file)
+    assert copy.get("run") == "0" and w.db.get("run") == "1"
+    assert copy.count("test") == 1
+    assert copy.rows("SELECT state FROM sales")[0][0] == "done"
+    assert file.stat().st_mode & 0o077 == 0

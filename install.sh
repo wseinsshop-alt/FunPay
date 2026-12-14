@@ -27,13 +27,14 @@ python3 configure.py "$conf"
 chmod 600 "$conf"
 printf '\n  03 / 04   Подготовка новой версии\n'
 release=$(mktemp -d "$base/release.XXXXXXXX")
-install -m 644 inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
+install -m 644 admin.py inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
 install -Dm755 scripts/deps.sh "$release/scripts/deps.sh"
 chmod 755 "$release"
 "$release/scripts/deps.sh"
 PYTHONPATH="$release/.vendor" "$release/.venv/bin/python" "$release/main.py" --config "$conf" --check
 printf '\n  04 / 04   Служба systemd\n'
 install -m 644 scripts/pulse.service /etc/systemd/system/funpay-pulse.service
+install -Dm755 scripts/funpay-pulse /usr/local/sbin/funpay-pulse
 old=$(readlink "$base/current" || true)
 if [[ -n $old ]]; then
     ln -sfn "$old" "$base/previous"

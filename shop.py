@@ -286,6 +286,38 @@ class Worker:
             note,
         )
 
+    def visibility(self, sku, p):
+        lot = p["lot"]
+        key = f"hidden:{lot}"
+        restore = self.db.get(key) == sku
+        available = self.db.count(sku)
+        if bool(available) != restore or int(self.db.get(f"check:{lot}", 0)) > now():
+            return
+        self.db.set(f"check:{lot}", now() + 600)
+        fields = self.fp.get_lot_fields(lot)
+        if (
+            fields.lot_id != lot
+            or fields.auto_delivery
+            or fields.secrets
+            or not fields.subcategory
+            or fields.subcategory.id != p["section"]
+            or fields.title_ru.strip() != p["title"].strip()
+        ):
+            raise ValueError("mismatch")
+        if self.db.get("run") != "1" or self.db.count(sku) != available:
+            return
+        if fields.active != restore:
+            fields.active = restore
+            if restore and fields.amount is not None:
+                fields.amount = available
+            self.fp.save_lot(fields)
+            self.db.set(key, "" if restore else sku)
+            self.db.set("catalog", 0)
+            self.db.set(f"check:{lot}", 0)
+        elif restore:
+            self.db.set(key, "")
+        self.db.set(f"issue:{lot}", "")
+
     def sync(self):
         sales = []
         cursor = None
@@ -319,6 +351,12 @@ class Worker:
                 self.db.rows(
                     "UPDATE sales SET note='Статус недоступен' WHERE id=?", r["id"]
                 )
+        for sku, p in self.c["products"].items():
+            if "lot" in p and self.db.get("run") == "1":
+                try:
+                    self.visibility(sku, p)
+                except Exception:
+                    self.db.set(f"issue:{p['lot']}", "Ошибка синхронизации лота")
         for game in self.c["categories"]:
             if self.db.get("run") == "1" and not self.db.rows(
                 "SELECT 1 FROM boosts WHERE game=? AND due>?", game, now()

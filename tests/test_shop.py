@@ -258,3 +258,65 @@ def test_kosell(w, monkeypatch):
     assert req.call_count == 4
     w.fp.send_message.assert_called_once()
     assert "temp-fake" not in str(dict(w.db.rows("SELECT * FROM sales")[0]))
+
+
+def test_visibility(w):
+    p = w.c["products"]["test"]
+    p["lot"] = 989
+    fields = w.fp.get_lot_fields.return_value = Obj(
+        lot_id=989,
+        subcategory=Obj(id=4),
+        active=True,
+        title_ru="Pass",
+        amount=1,
+        auto_delivery=False,
+        secrets=[],
+    )
+    w.fp.get_order.return_value.amount = 2
+    w.sync()
+    assert not fields.active
+    w.db.add("test", ["key3"])
+    w.sync()
+    assert fields.active and fields.amount == 1
+    assert w.fp.save_lot.call_count == 2
+
+
+@pytest.mark.parametrize("active,auto", [(False, False), (True, True)])
+def test_leave_manual_lot(w, active, auto):
+    w.c["products"]["test"]["lot"] = 989
+    w.fp.get_lot_fields.return_value = Obj(
+        lot_id=989,
+        subcategory=Obj(id=4),
+        active=active,
+        title_ru="Pass",
+        amount=1,
+        auto_delivery=auto,
+        secrets=[],
+    )
+    w.fp.get_order.return_value.amount = 2
+    w.sync()
+    w.db.add("test", ["key3"])
+    w.sync()
+    w.fp.save_lot.assert_not_called()
+
+
+def test_wizard(monkeypatch, tmp_path):
+    import configure
+    from settings import read
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["77", 'Browser "UA"']))
+    monkeypatch.setattr(
+        "configure.getpass", Mock(side_effect=["1234:" + "A" * 35, "test"])
+    )
+    configure.setup(path)
+    configure.setup(path)
+    c = read(path)
+    assert c["owner"] == 77 and c["user_agent"] == 'Browser "UA"'
+    import re
+
+    example = re.sub(r"^# (?=\[|\w+ = )", "", path.read_text(), flags=re.M).replace(
+        'key = ""', 'key = "fake"'
+    )
+    path.write_text(example)
+    assert len(read(path)["products"]) == 3

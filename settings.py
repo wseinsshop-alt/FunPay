@@ -48,6 +48,7 @@ def read(path):
         if not valid_url(p["url"]) or not p["key"].strip():
             raise ValueError("panel")
     seen = set()
+    lots = set()
     for sku, p in c.setdefault("products", {}).items():
         pair = (p["section"], p["title"].strip())
         if (
@@ -59,6 +60,10 @@ def read(path):
         ):
             raise ValueError("product")
         seen.add(pair)
+        if "lot" in p:
+            if "panel" in p or not positive(p["lot"]) or p["lot"] in lots:
+                raise ValueError("lot")
+            lots.add(p["lot"])
         if p.get("panel") == "kosell":
             if (
                 "kosell" not in c["panels"]

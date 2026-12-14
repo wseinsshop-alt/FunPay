@@ -161,6 +161,12 @@ class Dashboard:
                     if "panel" in p:
                         text += f"\n🔌 {sku} → {escape(p['panel'])}"
                     else:
+                        if "lot" in p:
+                            lot = p["lot"]
+                            if db.get(f"issue:{lot}"):
+                                text += f"\n⚠️ {sku} · проверьте лот {lot}"
+                            elif db.get(f"hidden:{lot}") == sku:
+                                text += f"\n◌ {sku} · скрыт до пополнения"
                         n = db.count(sku)
                         row(
                             btn(

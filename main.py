@@ -16,7 +16,7 @@ from settings import read
 from shop import Store, Worker, now
 
 
-def poll(worker):
+def poll(worker, ui):
     db, c = worker.db, worker.c
     while True:
         try:
@@ -42,6 +42,13 @@ def poll(worker):
                     db.set("catalog_error", type(exc).__name__)
             worker.sync()
             db.set("error", "")
+            if db.get("inbox") == "1":
+                try:
+                    ui.inbox.sync(worker.fp, ui.report)
+                    db.set("inbox_sync", now())
+                    db.set("inbox_error", "")
+                except Exception as exc:
+                    db.set("inbox_error", type(exc).__name__)
         except Exception as exc:
             print("FunPay sync:", type(exc).__name__, flush=True)
             db.set("error", type(exc).__name__)
@@ -80,7 +87,7 @@ def main():
     except Exception as e:
         raise SystemExit(f"Telegram недоступен ({type(e).__name__})") from None
     worker = Worker(c, db, ui.notify)
-    threading.Thread(target=poll, args=(worker,), daemon=True).start()
+    threading.Thread(target=poll, args=(worker, ui), daemon=True).start()
     bot.infinity_polling(
         skip_pending=True, allowed_updates=["message", "callback_query"]
     )

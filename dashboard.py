@@ -1,10 +1,13 @@
 from datetime import UTC, datetime
 from html import escape
+from secrets import token_hex
+from time import monotonic
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import catalog
 import kosell
+from inbox import Inbox
 from shop import api, now
 
 LABELS = dict(
@@ -41,7 +44,8 @@ def allowed(owner, chat, user):
 class Dashboard:
     def __init__(self, c, db, bot):
         self.c, self.db, self.bot, self.owner = c, db, bot, c["owner"]
-        self.pending = None
+        self.pending = self.draft = None
+        self.inbox = Inbox(db)
         bot.message_handler(func=lambda m: allowed(self.owner, m.chat, m.from_user))(
             self.message
         )
@@ -66,27 +70,47 @@ class Dashboard:
         except Exception:
             self.db.set("alert_failed", now())
 
+    def report(self, text, key=None):
+        kb = InlineKeyboardMarkup()
+        if key:
+            kb.row(btn("Ответить", "reply:" + key, "primary"))
+        kb.row(btn("⌂ Меню", "home"))
+        try:
+            self.send(text, kb)
+        except Exception:
+            self.db.set("alert_failed", now())
+
     def message(self, m):
-        if self.pending and not m.text.startswith("/"):
-            sku = self.pending
-            self.pending = None
+        pending = self.pending
+        self.pending = self.draft = None
+        if not pending or m.text.startswith("/") or pending[2] < monotonic():
+            return self.send(*self.page("home"))
+        kind, target, _ = pending
+        token = token_hex(8)
+        kb = InlineKeyboardMarkup()
+        if kind == "add":
             try:
                 self.bot.delete_message(self.owner, m.message_id)
             except Exception:
                 self.send("Не удалось удалить сообщение с кодами. Удалите его вручную.")
-            try:
-                added = self.db.add(sku, m.text.splitlines())
-            except ValueError:
-                return self.send(
-                    "Слишком длинная строка. Максимум 500 символов. Ничего не добавлено."
-                )
-            self.send(f"📦 <b>{sku}</b>  ·  +{added}  ·  доступно {self.db.count(sku)}")
-            return self.send(*self.page("stock"))
-        self.pending = None
-        self.send(*self.page("home"))
+            lines = [s.strip() for s in m.text.splitlines() if s.strip()]
+            if not lines or any(len(s) > 500 for s in lines):
+                return self.send("Нужны непустые строки до 500 символов.")
+            text = f"📦 Склад <b>{target}</b>   ·   строк {len(lines)}\nДубликаты будут пропущены."
+            payload = lines
+        else:
+            if not m.text.strip() or len(m.text) > 1000:
+                return self.send("Нужен ответ до 1000 символов.")
+            text = f"Ответ для <b>{escape(target.name)}</b>\n\n{escape(m.text)}"
+            payload = m.text
+        self.draft = (token, kind, target, payload, monotonic() + 300)
+        kb.row(btn("Подтвердить", "commit:" + token, "success"), btn("Отмена", "home"))
+        self.send(text, kb)
 
     def callback(self, q):
         self.pending = None
+        if not q.data.startswith("commit:"):
+            self.draft = None
         try:
             self.bot.answer_callback_query(q.id)
         except Exception:
@@ -148,6 +172,10 @@ class Dashboard:
             row(btn("📦 Склад", "stock"), btn("↗ Лоты", "lots"))
             row(btn("📊 Отчёт", "stats"), btn("🔌 Панели", "panels"))
             row(
+                btn(f"💬 Входящие · {len(self.inbox.chats)}", "inbox"),
+                btn("⚙ Система", "status"),
+            )
+            row(
                 btn("Пауза", "off", "danger")
                 if run
                 else btn("Запустить", "confirm", "success"),
@@ -157,6 +185,61 @@ class Dashboard:
         if action == "confirm":
             text = "<b>Запустить автоматизацию?</b>\nБот обработает очередь, включая продажи за время паузы. Возможны списания у поставщиков. Сначала проверьте заказы."
             row(btn("Включить", "on", "success"))
+        elif action == "status":
+            text = f"<b>Система</b>   /   UTC\nFunPay ID  ·  {db.get('account', '—')}\nИнтервал  ·  {self.c['interval']} с\nЗаказы  ·  {stamp(db.get('sync'))}\nВитрина  ·  {stamp(db.get('catalog'))}\nЧаты  ·  {stamp(db.get('inbox_sync'))}"
+            for name in ("error", "catalog_error", "inbox_error"):
+                if db.get(name):
+                    text += f"\n⚠️ {name}  ·  {escape(db.get(name))}"
+            row(btn("↻ Обновить", "status"))
+        elif action == "inbox":
+            text = "<b>💬 Входящие</b>\nПоследние непрочитанные сообщения из личных чатов. Превью до 250 символов."
+            if db.get("inbox") == "1":
+                row(btn("Выключить уведомления и ответы", "mute"))
+                for msg in list(self.inbox.chats.values())[:20]:
+                    row(btn(f"{msg.name}  ·  {msg.text[:25]}", "chat:" + msg.key))
+            else:
+                text += "\nПри включении текст сообщений будет передаваться в Telegram."
+                row(btn("Включить входящие", "listen", "primary"))
+        elif action in ("listen", "mute"):
+            db.set("inbox", int(action == "listen"))
+            if action == "mute":
+                self.inbox.chats = {}
+            return self.page("inbox")
+        elif action in ("chat", "reply"):
+            msg = self.inbox.chats.get(arg)
+            if not msg:
+                return "Диалог изменился. Откройте свежую переписку.", kb.row(
+                    btn("Входящие", "inbox")
+                )
+            text = msg.html
+            row(
+                InlineKeyboardButton(
+                    "Открыть чат ↗", url=f"https://funpay.com/chat/?node={msg.chat}"
+                )
+            )
+            if db.get("run") != "1":
+                text += "\n\nОтветы на паузе."
+            elif action == "reply":
+                self.pending = ("reply", msg, monotonic() + 300)
+                text += "\n\nНапишите ответ. Перед отправкой покажу черновик."
+            else:
+                row(btn("Ответить", "reply:" + arg, "primary"))
+            row(btn("‹ Входящие", "inbox"))
+        elif action == "commit":
+            draft = self.draft
+            self.draft = None
+            if not draft or draft[0] != arg or draft[-1] < monotonic():
+                return "Черновик закрыт или устарел.", kb.row(btn("В меню", "home"))
+            _, kind, target, payload, deadline = draft
+            if kind == "add":
+                added = db.add(target, payload)
+                text = f"📦 <b>{target}</b>   ·   +{added}   ·   доступно {db.count(target)}"
+                row(btn("‹ Склад", "stock"))
+            elif db.get("run") != "1" or self.inbox.chats.get(target.key) != target:
+                text = "Переписка изменилась или бот на паузе. Ответ отменён."
+            else:
+                self.inbox.queue.put_nowait((target, payload, deadline))
+                text = "Ответ в очереди до ближайшей проверки переписки."
         elif action in ("lot", "raise", "lower", "bind", "hide"):
             lot = catalog.find(db, arg)
             if not lot:
@@ -318,7 +401,7 @@ class Dashboard:
                 raise ValueError
             if p.get("source"):
                 row(btn("Снять привязку", "detach:" + arg))
-            self.pending = arg
+            self.pending = ("add", arg, monotonic() + 300)
             text = f"<b>＋  {escape(p['title'])}</b>\nПришлите коды одним сообщением, каждый с новой строки. Дубликаты пропущу. Для отмены вернитесь в меню."
         elif action in ("sale", "queue", "manual", "ask"):
             if action == "queue":

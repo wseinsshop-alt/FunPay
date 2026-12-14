@@ -380,3 +380,73 @@ def test_duplicate_binding(w):
     w.db.set("catalog_v2", catalog.snapshot([lot]))
     assert not catalog.bind(w.c, w.db, key, True)
     assert not catalog.bind(w.c, w.db, catalog.listings(w.db)[0]["key"], True)
+
+
+def test_ordered_drafts(w):
+    bot = Mock()
+    ui = Dashboard(w.c, w.db, bot)
+    ui.page("add:test")
+    ui.message(Obj(message_id=3, text="key3\nkey4"))
+    assert w.db.count("test") == 2
+    assert "key3" not in str(bot.send_message.call_args)
+    button = "commit:" + ui.draft[0]
+    ui.page(button)
+    assert w.db.count("test") == 4
+    assert "устарел" in ui.page(button)[0]
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_inbox(w, changed):
+    ui = Dashboard(w.c, w.db, Mock())
+    chat = Obj(
+        interlocutor_id=10,
+        id=873,
+        node_name="users-10-42",
+        node_msg_id=5,
+        name="<Alex>",
+        last_message_type=enums.MessageTypes.NON_SYSTEM,
+        last_message_text="Hello",
+        unread=True,
+        last_by_bot=False,
+        last_by_vertex=False,
+    )
+    w.fp.request_chats.return_value = [chat]
+    ui.page("listen")
+    notify = Mock()
+    ui.inbox.sync(w.fp, notify)
+    ui.inbox.sync(w.fp, notify)
+    notify.assert_called_once()
+    assert "&lt;Alex&gt;" in notify.call_args.args[0]
+    for _ in range(2):
+        ui.page("reply:873-5")
+        ui.message(Obj(text="Hi"))
+        ui.page("commit:" + ui.draft[0])
+    if changed:
+        chat.node_msg_id += 1
+    ui.inbox.sync(w.fp, notify)
+    if changed:
+        w.fp.send_message.assert_not_called()
+    else:
+        w.fp.send_message.assert_called_once_with(873, "Hi", interlocutor_id=10)
+
+
+def test_auth_real_dispatch(w):
+    from telebot.types import Update
+
+    bot = telebot.TeleBot("1234:" + "A" * 35, threaded=False, parse_mode="HTML")
+    Dashboard(w.c, w.db, bot)
+    bot.send_message = Mock()
+    for user in (123, 77):
+        payload = {
+            "update_id": user,
+            "message": {
+                "chat": {"id": user, "type": "private"},
+                "message_id": 1,
+                "date": 100,
+                "from": {"id": user, "is_bot": False, "first_name": "Admin"},
+                "text": "/start",
+            },
+        }
+        bot.process_new_updates([Update.de_json(payload)])
+    bot.send_message.assert_called_once()
+    assert bot.send_message.call_args.args[0] == 77

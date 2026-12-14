@@ -290,7 +290,10 @@ def auto_chats(c, db, fp, chats, report):
         try:
             answer = respond(c, db, fp, msg, latest.text)
         except Exception:
-            report("⚠️ Автоответ недоступен. Проверьте диалог.", msg.key)
+            report(
+                f"⚠️ Автоответ недоступен. <a href='https://funpay.com/chat/?node={msg.chat}'>Проверьте диалог</a>.",
+                None,
+            )
             continue
         if not answer or not enabled(db, "inbox"):
             continue

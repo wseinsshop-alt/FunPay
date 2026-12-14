@@ -219,7 +219,17 @@ def test_ai_no_quota_bypass(db, monkeypatch):
     assert int(db.get("ai_after")) >= now() + 399
 
 
-def test_auto_command(db, fp):
+def test_exception_notifications(db):
+    assert {k for k in notices.TOPICS if notices.enabled(db, k)} == {
+        "issues",
+        "stock",
+        "system",
+        "ai",
+    }
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_auto_command(db, fp, fails, monkeypatch):
     msg = Preview(10, 11, "Bob", "!статус", 333)
     db.rows("INSERT INTO sales(id,buyer,state) VALUES('ORDER',10,'done')")
     latest = Obj(
@@ -234,8 +244,19 @@ def test_auto_command(db, fp):
         text="!статус",
     )
     fp.get_chats_histories.return_value = {11: [latest]}
+    if fails:
+        monkeypatch.setattr(support, "respond", Mock(side_effect=TimeoutError))
+
+    def report(text, key):
+        Dashboard.report(Obj(db=db), text, key)
+
     for _ in range(2):
-        support.auto_chats({}, db, fp, {msg.key: msg}, Mock())
+        support.auto_chats({}, db, fp, {msg.key: msg}, report)
+    if fails:
+        fp.send_message.assert_not_called()
+        alerts = db.rows("SELECT body FROM notices WHERE topic='issues'")
+        assert len(alerts) == 1 and "node=11" in alerts[0][0]
+        return
     fp.send_message.assert_called_once()
     assert "ORDER" in fp.send_message.call_args.args[1]
     assert "ORDER" not in support.respond({}, db, fp, Obj(buyer=9), "!статус ORDER")

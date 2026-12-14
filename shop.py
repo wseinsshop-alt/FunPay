@@ -411,7 +411,7 @@ class Worker:
                 fields.amount = available
             self.fp.save_lot(fields)
             self.db.alert(
-                "stock",
+                "uploads" if restore else "stock",
                 f"📦 Лот {lot} · "
                 + ("восстановлен" if restore else "скрыт до пополнения"),
                 "stock",

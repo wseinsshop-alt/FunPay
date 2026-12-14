@@ -16,7 +16,7 @@ TOPICS = {
     "guard": "Коды аренды",
     "chat": "Превью чатов",
 }
-DEFAULT = {"issues", "stock", "system", "ai", "payout"}
+DEFAULT = {"issues", "stock", "system", "ai"}
 
 
 def enabled(db, topic):

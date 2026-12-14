@@ -40,6 +40,13 @@ def read(path):
         or not all(positive(i) for i in c["categories"])
     ):
         raise ValueError("schedule")
+    for key, minimum in (
+        ("chat_interval", 30),
+        ("publish_interval", 60),
+        ("request_gap", 3),
+    ):
+        if key in c and (not positive(c[key]) or c[key] < minimum):
+            raise ValueError("schedule")
     for name, p in c.setdefault("panels", {}).items():
         if not re.fullmatch("[a-zA-Z0-9_-]{1,24}", name) or not p["key"].strip():
             raise ValueError("provider")
@@ -47,6 +54,32 @@ def read(path):
             continue
         if not valid_url(p["url"]) or not p["key"].strip():
             raise ValueError("panel")
+    for name in ("reviews", "answers"):
+        for key, value in c.get(name, {}).items():
+            if (
+                not key.strip()
+                or (name == "reviews" and key not in {"1", "2", "3", "4", "5"})
+                or not isinstance(value, str)
+                or not 1 <= len(value.strip()) <= 1000
+            ):
+                raise ValueError("answer")
+    if "assistant" in c:
+        ai = c["assistant"]
+        keys = ai.get("keys", [ai.get("key", "")])
+        if (
+            not isinstance(keys, list)
+            or not 1 <= len(keys) <= 20
+            or not all(
+                isinstance(k, str) and k.strip() and not re.search(r"\s", k)
+                for k in keys
+            )
+            or len(keys) != len(set(keys))
+            or ("key" in ai and "keys" in ai)
+            or not ai["guide"].strip()
+            or not positive(ai.get("daily_limit", 50))
+        ):
+            raise ValueError("assistant")
+        ai["keys"] = keys
     seen = set()
     lots = set()
     for sku, p in c.setdefault("products", {}).items():

@@ -5,6 +5,8 @@ from html import escape
 from queue import Empty, Queue
 from time import monotonic
 
+import support
+
 
 @dataclass(frozen=True)
 class Preview:
@@ -29,7 +31,7 @@ class Inbox:
         self.chats = {}
         self.queue = Queue(maxsize=20)
 
-    def sync(self, fp, report):
+    def sync(self, fp, report, c=None):
         chats = {}
         for chat in fp.request_chats():
             buyer = chat.interlocutor_id
@@ -90,6 +92,8 @@ class Inbox:
                 )
             else:
                 report(f"✓ Ответ отправлен · {escape(target.name)}", None)
+        if c is not None:
+            support.auto_chats(c, self.db, fp, self.chats, report)
         for msg in list(self.chats.values())[:10]:
             if self.db.get("inbox") != "1":
                 return

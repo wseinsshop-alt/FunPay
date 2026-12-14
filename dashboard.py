@@ -7,6 +7,10 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import catalog
 import kosell
+import notices
+import publishing
+import support
+import uploads_ui
 from inbox import Inbox
 from shop import api, now
 
@@ -81,7 +85,13 @@ def report_text(db, days):
 class Dashboard:
     def __init__(self, c, db, bot):
         self.c, self.db, self.bot, self.owner = c, db, bot, c["owner"]
+        self.sections = {}
+        self.currency = None
         self.pending = self.draft = None
+        bot.message_handler(
+            content_types=["document"],
+            func=lambda m: allowed(self.owner, m.chat, m.from_user),
+        )(self.document)
         self.inbox = Inbox(db)
         bot.message_handler(func=lambda m: allowed(self.owner, m.chat, m.from_user))(
             self.message
@@ -101,13 +111,11 @@ class Dashboard:
             disable_web_page_preview=True,
         )
 
-    def notify(self, oid):
-        try:
-            self.send(*self.page("sale:" + oid))
-        except Exception:
-            self.db.set("alert_failed", now())
-
     def report(self, text, key=None):
+        if not key:
+            return self.db.alert("issues", text, "inbox")
+        if not notices.enabled(self.db, "chat"):
+            return
         kb = InlineKeyboardMarkup()
         if key:
             kb.row(btn("Ответить", "reply:" + key, "primary"))
@@ -117,6 +125,22 @@ class Dashboard:
         except Exception:
             self.db.set("alert_failed", now())
 
+    def document(self, m):
+        if (
+            not self.pending
+            or self.pending[0] != "upnew"
+            or self.pending[2] < monotonic()
+        ):
+            return self.send("Сначала выберите раздел в меню «Публикации».")
+        if not m.document.file_size or m.document.file_size > 400000:
+            return self.send("Файл должен быть от 1 до 400 000 байт.")
+        try:
+            file = self.bot.get_file(m.document.file_id)
+            m.text = self.bot.download_file(file.file_path).decode("utf-8-sig")
+        except Exception:
+            return self.send("Не удалось прочитать файл. Используйте CSV в UTF-8.")
+        self.message(m)
+
     def message(self, m):
         pending = self.pending
         self.pending = self.draft = None
@@ -125,7 +149,17 @@ class Dashboard:
         kind, target, _ = pending
         token = token_hex(8)
         kb = InlineKeyboardMarkup()
-        if kind == "add":
+        if kind in ("upfind", "upnew"):
+            try:
+                text, payload = uploads_ui.preview(self, kind, target, m.text, kb)
+            except ValueError as exc:
+                self.pending = pending
+                return self.send(
+                    escape(str(exc)) + " Исправьте данные и пришлите снова."
+                )
+            if payload is None:
+                return self.send(text, kb)
+        elif kind == "add":
             try:
                 self.bot.delete_message(self.owner, m.message_id)
             except Exception:
@@ -170,6 +204,8 @@ class Dashboard:
         row = kb.row
         action, _, arg = key.partition(":")
         db = self.db
+        if action in uploads_ui.ACTIONS:
+            return uploads_ui.page(self, action, arg)
         if action in ("on", "off"):
             if action == "on" and (
                 not db.get("sync")
@@ -217,6 +253,8 @@ class Dashboard:
                 btn("🧾 Заказы", "orders"),
             )
             row(btn("📦 Склад", "stock"), btn("↗ Лоты", "lots"))
+            row(btn("🤖 Автоответы", "automation"), btn("📤 Публикации", "uploads"))
+            row(btn("🔔 Уведомления", "notices"), btn("💰 Финансы", "finance"))
             row(btn("📊 Отчёт", "stats"), btn("🔌 Панели", "panels"))
             row(
                 btn(f"💬 Входящие · {len(self.inbox.chats)}", "inbox"),
@@ -232,11 +270,84 @@ class Dashboard:
         if action == "confirm":
             text = "<b>Запустить автоматизацию?</b>\nБот обработает очередь, включая продажи за время паузы. Возможны списания у поставщиков. Сначала проверьте заказы."
             row(btn("Включить", "on", "success"))
+        elif action in ("notices", "alerton", "alertoff"):
+            if arg in notices.TOPICS and action in ("alerton", "alertoff"):
+                db.set("notice:" + arg, int(action == "alerton"))
+            text = (
+                "<b>🔔 Уведомления</b>\nИсключения включены по умолчанию. Превью чатов требуют включённых входящих.\nОжидают отправки · "
+                + str(db.rows("SELECT count(*) FROM notices")[0][0])
+            )
+            for topic, label in notices.TOPICS.items():
+                active = notices.enabled(db, topic)
+                row(
+                    btn(
+                        ("🟢 " if active else "⚪ ") + label,
+                        ("alertoff:" if active else "alerton:") + topic,
+                    )
+                )
+        elif action == "finance":
+            return self.page("stats")
+        elif action in ("automation", "enable", "disable"):
+            options = {
+                "commands": "Команды и ключевые слова",
+                "guard": "Коды активной аренды KOSell",
+                "ai": "ИИ-консультант",
+                "reviews": "Ответы на отзывы",
+            }
+            if action != "automation" and arg in options:
+                if action == "enable" and (
+                    arg == "guard"
+                    and "kosell" not in self.c["panels"]
+                    or arg == "ai"
+                    and not self.c.get("assistant")
+                ):
+                    return (
+                        "Сначала укажите ключ поставщика в config.toml на VPS.",
+                        kb.row(btn("‹ Назад", "automation")),
+                    )
+                if arg != "reviews" and action == "enable" and db.get("inbox") != "1":
+                    return "Для ответов покупателям включите входящие.", kb.row(
+                        btn("Входящие", "inbox")
+                    )
+                db.set(arg, int(action == "enable"))
+            text = "<b>Автоответы</b>\nДействуют при запущенной автоматизации. Для чата нужны входящие.\n\n!помощь · !статус · !оператор\n!код НОМЕР · только покупателю активной аренды\n\nИИ передаёт вопрос и сведения о товаре в OpenAI. Платные запросы по вашему API-ключу.\nОтзывы · по умолчанию отвечаем на 4–5 ★."
+            if self.c.get("assistant"):
+                ai = self.c["assistant"]
+                ready = sum(
+                    int(db.get(support.key_tag(key), 0)) <= now() for key in ai["keys"]
+                )
+                used = db.get("ai:" + datetime.now(UTC).date().isoformat(), 0)
+                text += f"\n\nКлючей доступно · {ready}/{len(ai['keys'])}\nЗапросов за сутки · {used}/{ai.get('daily_limit', 50)}"
+                if int(db.get("ai_after", 0)) > now():
+                    text += "\nПауза API до " + stamp(db.get("ai_after")) + " UTC"
+            for k, label in options.items():
+                active = db.get(k) == "1"
+                row(
+                    btn(
+                        ("🟢 " if active else "⚪ ") + label,
+                        ("disable:" if active else "enable:") + k,
+                    )
+                )
+            for status, n in db.rows(
+                "SELECT result,count(*) FROM feedback WHERE result IN ('sent','manual','check') GROUP BY result"
+            ):
+                text += (
+                    "\n"
+                    + {
+                        "sent": "Ответов",
+                        "manual": "Передано продавцу",
+                        "check": "Проверить отправку",
+                    }[status]
+                    + f" · {n}"
+                )
         elif action == "status":
             text = f"<b>Система</b>   /   UTC\nFunPay ID  ·  {db.get('account', '—')}\nИнтервал  ·  {self.c['interval']} с\nЗаказы  ·  {stamp(db.get('sync'))}\nВитрина  ·  {stamp(db.get('catalog'))}\nЧаты  ·  {stamp(db.get('inbox_sync'))}"
-            for name in ("error", "catalog_error", "inbox_error"):
+            for name in ("error", "catalog_error", "inbox_error", "review_error"):
                 if db.get(name):
                     text += f"\n⚠️ {name}  ·  {escape(db.get(name))}"
+            text += f"\nЗапросов FunPay с начала часа · {db.get('calls:' + str(now() // 3600), 0)}"
+            if int(db.get("fp_after", 0)) > now():
+                text += "\nПауза FunPay до " + stamp(db.get("fp_after")) + " UTC"
             row(btn("↻ Обновить", "status"))
         elif action == "inbox":
             text = "<b>💬 Входящие</b>\nПоследние непрочитанные сообщения из личных чатов. Превью до 250 символов."
@@ -278,7 +389,12 @@ class Dashboard:
             if not draft or draft[0] != arg or draft[-1] < monotonic():
                 return "Черновик закрыт или устарел.", kb.row(btn("В меню", "home"))
             _, kind, target, payload, deadline = draft
-            if kind == "add":
+            if kind == "upnew":
+                section, template, currency = target
+                added = publishing.enqueue(db, section, template, payload, currency)
+                text = f"В очереди новых лотов · {added}. Пропущено повторов · {len(payload) - added}."
+                row(btn("Открыть очередь", "uploads", "primary"))
+            elif kind == "add":
                 added = db.add(target, payload)
                 text = f"📦 <b>{target}</b>   ·   +{added}   ·   доступно {db.count(target)}"
                 row(btn("‹ Склад", "stock"))
@@ -313,6 +429,7 @@ class Dashboard:
                         url=f"https://funpay.com/lots/offer?id={lot['id']}",
                     )
                 )
+                row(btn("Создать по шаблону", f"upnew:{lot['section']}:{lot['id']}"))
                 if game in catalog.categories(self.c, db):
                     row(btn("Отключить поднятие игры", "lower:" + arg))
                 else:

@@ -8,6 +8,8 @@ from FunPayAPI import Account
 
 import catalog
 import kosell
+import notices
+import pacing
 from settings import positive, valid_url
 
 
@@ -25,11 +27,13 @@ def check_location(response, **kwargs):
     return response
 
 
-def connect(c):
+def connect(c, db=None):
     fp = Account(
         c["golden_key"], c["user_agent"], locale="ru", max_retries=0, wait_on_429=False
     )
     fp.session.hooks["response"].append(check_location)
+    if db is not None:
+        pacing.install(fp, db, c.get("request_gap", 5))
     return fp.get()
 
 
@@ -43,8 +47,21 @@ class Store:
             CREATE INDEX IF NOT EXISTS available ON stock(sku,sale);
             CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, title TEXT, buyer INTEGER, state TEXT,
                 sku TEXT, external TEXT, provider TEXT, created INTEGER, price REAL, currency TEXT, note TEXT DEFAULT '');
+            CREATE TABLE IF NOT EXISTS notices(
+                id INTEGER PRIMARY KEY,topic TEXT NOT NULL,body TEXT NOT NULL,action TEXT,
+                attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS feedback(oid TEXT PRIMARY KEY, created INTEGER, baseline INTEGER,
+                checked INTEGER DEFAULT 0, result TEXT DEFAULT '');
+            CREATE TABLE IF NOT EXISTS uploads(
+                id INTEGER PRIMARY KEY,section INTEGER NOT NULL,template INTEGER NOT NULL,title TEXT,normalized TEXT,
+                price TEXT,qty INTEGER,description TEXT,currency TEXT,state TEXT DEFAULT 'queued',
+                due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,checks INTEGER DEFAULT 0,
+                failures INTEGER DEFAULT 0,note TEXT DEFAULT '',lot TEXT);
+            CREATE UNIQUE INDEX IF NOT EXISTS upload_unique ON uploads(section,normalized)
+                WHERE state NOT IN ('cancelled','blocked');
             CREATE TABLE IF NOT EXISTS boosts(game INTEGER PRIMARY KEY, due INTEGER, note TEXT);
             """)
+            db.executescript(notices.TRIGGERS)
 
     @contextmanager
     def tx(self):
@@ -67,6 +84,15 @@ class Store:
 
     def set(self, k, v):
         self.rows("INSERT OR REPLACE INTO meta VALUES(?,?)", k, str(v))
+
+    def alert(self, topic, body, action="home"):
+        if notices.enabled(self, topic):
+            self.rows(
+                "INSERT INTO notices(topic,body,action) VALUES (?,?,?)",
+                topic,
+                body,
+                action,
+            )
 
     def add(self, sku, lines):
         codes = [s.strip() for s in lines if s.strip()]
@@ -265,6 +291,12 @@ class Worker:
         except Exception:
             return self.finish(oid, "unknown", "Проверьте историю вручную")
         self.finish(oid, state, external=external)
+        if not panel:
+            left = self.db.count(sku)
+            if left <= p.get("low", 3) and (left == 0 or left + qty > p.get("low", 3)):
+                self.db.alert(
+                    "stock", f"📦 Остаток {sku} · {left} шт. Пополните склад.", "stock"
+                )
 
     def rental(self, r):
         oid = r["id"]
@@ -289,9 +321,14 @@ class Worker:
                     (oid,),
                 ).rowcount:
                     return
+            tip = (
+                f"\nДля Steam Guard напишите !код {oid}"
+                if self.db.get("guard") == "1" and self.db.get("inbox") == "1"
+                else ""
+            )
             sent = self.fp.send_message(
                 chat,
-                f"Заказ #{oid} • Аренда готова\nЛогин: {credentials[0]}\nПароль: {credentials[1]}",
+                f"Здравствуйте! Ваша аренда по заказу #{oid} готова.\nЛогин: {credentials[0]}\nПароль: {credentials[1]}{tip}",
                 interlocutor_id=r["buyer"],
             )
             if not sent.id or not all(x in (sent.text or "") for x in credentials):
@@ -343,7 +380,7 @@ class Worker:
         available = self.db.count(sku)
         if bool(available) != restore or int(self.db.get(f"check:{lot}", 0)) > now():
             return
-        self.db.set(f"check:{lot}", now() + 600)
+        self.db.set(f"check:{lot}", now() + 3600)
         fields = self.fp.get_lot_fields(lot)
         if (
             fields.lot_id != lot
@@ -361,6 +398,12 @@ class Worker:
             if restore and fields.amount is not None:
                 fields.amount = available
             self.fp.save_lot(fields)
+            self.db.alert(
+                "stock",
+                f"📦 Лот {lot} · "
+                + ("восстановлен" if restore else "скрыт до пополнения"),
+                "stock",
+            )
             self.db.set(key, "" if restore else sku)
             self.db.set("catalog", 0)
             self.db.set(f"check:{lot}", 0)
@@ -380,14 +423,14 @@ class Worker:
             raise RuntimeError("pagination")
         added = self.db.ingest(sales, self.fp.id)
         self.db.set("sync", now())
+        for oid in added:
+            self.notify(oid)
         if self.db.get("run") != "1":
-            for oid in added:
-                self.notify(oid)
             return
         for r in self.db.rows(
             "SELECT * FROM sales WHERE state='new' ORDER BY rowid LIMIT 20"
         ):
-            if self.db.get("run") != "1":
+            if self.db.get("run") != "1" or int(self.db.get("fp_after", 0)) > now():
                 break
             try:
                 self.deliver(r)
@@ -399,7 +442,7 @@ class Worker:
                 )
                 self.notify(r["id"])
         for r in self.db.rows("SELECT * FROM sales WHERE state='panel'"):
-            if self.db.get("run") != "1":
+            if self.db.get("run") != "1" or int(self.db.get("fp_after", 0)) > now():
                 break
             try:
                 self.track(r)
@@ -408,7 +451,13 @@ class Worker:
                     "UPDATE sales SET note='Статус недоступен' WHERE id=?", r["id"]
                 )
                 if r["note"] != "Статус недоступен":
-                    self.notify(r["id"])
+                    self.db.alert(
+                        "issues",
+                        f"⚠️ Нет ответа от панели · #{r['id']}",
+                        "sale:" + r["id"],
+                    )
+        if int(self.db.get("fp_after", 0)) > now():
+            return
         for sku, p in catalog.products(self.c, self.db).items():
             if "lot" in p and self.db.get("run") == "1":
                 try:

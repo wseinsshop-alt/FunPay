@@ -2,7 +2,10 @@ owner = 0
 token = ""
 golden_key = ""
 user_agent = ""
-interval = 60
+interval = 180
+chat_interval = 90
+publish_interval = 90
+request_gap = 5
 # ID игр, не лотов. Пустой список отключает поднятие.
 categories = []
 
@@ -40,3 +43,16 @@ categories = []
 # limit = 6
 # currency = "RUB"
 # max_price = 120
+
+# [answers]
+# "!доставка" = "Автоматическая выдача приходит в этот чат после оплаты."
+
+# [reviews]
+# 5 = "Спасибо за покупку и оценку!"
+# 4 = "Спасибо за отзыв! Если нужна помощь, напишите в чат заказа."
+
+# [assistant]
+# keys = ["replace-primary", "replace-backup"]
+# model = "gpt-4.1-mini"
+# daily_limit = 50
+# guide = "После оплаты проверьте чат заказа. По вопросам возврата позовите продавца."

@@ -27,7 +27,7 @@ python3 configure.py "$conf"
 chmod 600 "$conf"
 printf '\n  03 / 04   Подготовка новой версии\n'
 release=$(mktemp -d "$base/release.XXXXXXXX")
-install -m 644 admin.py inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
+install -m 644 pacing.py notices.py publishing.py uploads_ui.py support.py admin.py inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
 install -Dm755 scripts/deps.sh "$release/scripts/deps.sh"
 chmod 755 "$release"
 "$release/scripts/deps.sh"

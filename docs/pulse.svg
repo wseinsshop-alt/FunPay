@@ -32,10 +32,10 @@
   <circle cx="270" cy="40" r="4" fill="#58e8b3"/>
   <text x="282" y="45" font-size="14" fill="#75f4c9">Работает</text>
   <g font-size="14" fill="#e1edfc">
-   <text x="35" y="74">Сегодня · UTC    /    Выдано заказов · 12</text>
+   <text x="35" y="74">Сегодня · МСК    /    Выдано заказов · 12</text>
    <text x="35" y="98">Выручка   <tspan fill="#7cf7db" font-size="18" font-weight="bold">4 280.00 RUB</tspan></text>
    <text x="35" y="121">В очереди · 3    /    У поставщика · 2</text>
-   <text x="35" y="151" fill="#adbed7" font-size="13">Синхронизация · 14.12 · 13:15 UTC</text>
+   <text x="35" y="151" fill="#adbed7" font-size="13">Синхронизация · 14.12 · 13:15 МСК</text>
   </g>
   <g transform="translate(17 181)" font-size="14" text-anchor="middle" font-weight="bold">
    <rect width="356" height="26" rx="7" fill="#3478cc"/>

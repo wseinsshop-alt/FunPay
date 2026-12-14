@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from html import escape
 from pathlib import Path
 from secrets import token_hex
@@ -24,6 +24,7 @@ import support
 import uploads_ui
 from inbox import Inbox
 from shop import api, now
+from shop_time import MSK, OFFSET, midnight
 
 LABELS = dict(
     old="До запуска",
@@ -46,7 +47,7 @@ def btn(text, key, style=None):
 
 def stamp(t):
     return (
-        datetime.fromtimestamp(int(t), UTC).strftime("%d.%m · %H:%M")
+        datetime.fromtimestamp(int(t), MSK).strftime("%d.%m · %H:%M")
         if t
         else "нет данных"
     )
@@ -59,13 +60,15 @@ def allowed(owner, chat, user):
 def report_text(db, days):
     if days not in (1, 7, 30):
         raise ValueError
-    today = now() // 86400
+    clock = now()
+    today = (clock + OFFSET) // 86400
     first = today - days + 1
-    since = first * 86400
-    lines = [f"<b>📊  Выдачи   /   {stamp(since)[:5]} — {stamp(now())[:5]} UTC</b>"]
+    since = midnight(clock, days)
+    lines = [f"<b>📊  Выдачи   /   {stamp(since)[:5]} — {stamp(clock)[:5]} МСК</b>"]
     counts = dict(
         db.rows(
-            "SELECT created/86400,count(*) FROM sales WHERE state='done' AND created>=? GROUP BY 1",
+            "SELECT (created+?)/86400,count(*) FROM sales WHERE state='done' AND created>=? GROUP BY 1",
+            OFFSET,
             since,
         )
     )
@@ -77,7 +80,7 @@ def report_text(db, days):
         chart = "".join("▁▂▃▄▅▆▇█"[int(7 * v / peak)] if v else "·" for v in values)
         lines.append(f"\n<code>{chart}</code>\nМаксимум за день  ·  {peak}")
     for cur, n, total in db.rows(
-        "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency",
+        "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency ORDER BY currency!='RUB',currency",
         since,
     ):
         lines.append(
@@ -238,6 +241,8 @@ class Dashboard:
             text = f"<b>{escape(target)}</b> · оставить на балансе {finance.money(value)} {match[2]}? Другие валюты этой панели потребуют ручной проверки."
         elif kind == "pricing":
             parts = [x.strip().replace(",", ".") for x in m.text.split(";")]
+            if len(parts) == 2:
+                parts.append("RUB")
             try:
                 if (
                     len(parts) != 3
@@ -344,8 +349,8 @@ class Dashboard:
         counts = dict(db.rows("SELECT state,count(*) FROM sales GROUP BY state"))
         needs = sum(counts.get(k, 0) for k in ("review", "unknown", "empty"))
         today = db.rows(
-            "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency ORDER BY currency",
-            clock // 86400 * 86400,
+            "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency ORDER BY currency!='RUB',currency",
+            midnight(clock),
         )
         sales = "  ·  ".join(
             f"{total:,.2f} {escape(cur)}".replace(",", " ") for cur, _, total in today
@@ -356,7 +361,7 @@ class Dashboard:
         lines = [
             f"<b>◆  PULSE</b>   ·   {mode}",
             "",
-            f"<b>Сегодня · UTC</b>   /   Выдано заказов · {sum(n for _, n, _ in today)}",
+            f"<b>Сегодня · МСК</b>   /   Выдано заказов · {sum(n for _, n, _ in today)}",
             f"Выручка   <b>{sales or '—'}</b>",
             f"В очереди · {counts.get('new', 0)}   /   У поставщика · {counts.get('panel', 0)}",
         ]
@@ -370,7 +375,7 @@ class Dashboard:
         lines.append("")
         if until > clock:
             lines.append(
-                f"⏳ Запросы приостановлены до {stamp(until)} UTC. Продолжу автоматически."
+                f"⏳ Запросы приостановлены до {stamp(until)} МСК. Продолжу автоматически."
             )
             row(btn("Проверить связь", "status"))
         elif db.get("error") or stale and sync:
@@ -382,14 +387,14 @@ class Dashboard:
             )
             row(btn("Состояние подключения", "status"))
         else:
-            lines.append(f"Синхронизация · {stamp(sync)} UTC")
+            lines.append(f"Синхронизация · {stamp(sync)} МСК")
             if not running and not catalog.products(self.c, db):
                 lines.append("Для автовыдачи выберите лот и привяжите склад.")
         if needs:
             row(btn(f"🔎 Проверить заказы · {needs}", "attention", "primary"))
         if db.get("alert_failed"):
             lines.append(
-                "⚠️ Сбой уведомления · " + stamp(db.get("alert_failed")) + " UTC"
+                "⚠️ Сбой уведомления · " + stamp(db.get("alert_failed")) + " МСК"
             )
             row(btn("Отметить сбой прочитанным", "ack"))
         unread = len(self.inbox.chats)
@@ -590,10 +595,10 @@ class Dashboard:
                 ready = sum(
                     int(db.get(support.key_tag(key), 0)) <= now() for key in ai["keys"]
                 )
-                used = db.get("ai:" + datetime.now(UTC).date().isoformat(), 0)
+                used = db.get("ai:" + datetime.now(MSK).date().isoformat(), 0)
                 text += f"\n\nКлючей доступно · {ready}/{len(ai['keys'])}\nЗапросов за сутки · {used}/{ai.get('daily_limit', 50)}"
                 if int(db.get("ai_after", 0)) > now():
-                    text += "\nПауза API до " + stamp(db.get("ai_after")) + " UTC"
+                    text += "\nПауза API до " + stamp(db.get("ai_after")) + " МСК"
             for k, label in options.items():
                 active = db.get(k) == "1"
                 row(
@@ -615,7 +620,10 @@ class Dashboard:
                     + f" · {n}"
                 )
         elif action == "status":
-            text = f"<b>Система</b>   /   UTC\nFunPay ID  ·  {db.get('account', '—')}\nИнтервал  ·  {self.c['interval']} с\nЗаказы  ·  {stamp(db.get('sync'))}\nВитрина  ·  {stamp(db.get('catalog'))}\nЧаты  ·  {stamp(db.get('inbox_sync'))}"
+            text = f"<b>Система</b>   /   МСК\nFunPay ID  ·  {db.get('account', '—')}\nИнтервал  ·  {self.c['interval']} с\nЗаказы  ·  {stamp(db.get('sync'))}\nВитрина  ·  {stamp(db.get('catalog'))}\nЧаты  ·  {stamp(db.get('inbox_sync'))}"
+            text += "\nОсновная валюта · ₽ RUB"
+            if self.currency and self.currency != "RUB":
+                text += f"\n⚠️ В FunPay выбрана {escape(self.currency)}. Публикация идёт в валюте аккаунта."
             for name, label in {
                 "error": "Заказы",
                 "catalog_error": "Витрина",
@@ -627,7 +635,7 @@ class Dashboard:
                     text += f"\n⚠️ {label}  ·  {escape(db.get(name))}"
             text += f"\nЗапросов FunPay с начала часа · {db.get('calls:' + str(now() // 3600), 0)}"
             if int(db.get("fp_after", 0)) > now():
-                text += "\nПауза FunPay до " + stamp(db.get("fp_after")) + " UTC"
+                text += "\nПауза FunPay до " + stamp(db.get("fp_after")) + " МСК"
             row(btn("↻ Обновить", "status"))
         elif action == "inbox":
             text = "<b>💬 Входящие</b>\nПоследние непрочитанные сообщения из личных чатов. Превью до 250 символов."
@@ -814,7 +822,7 @@ class Dashboard:
                         )
             elif action == "lots":
                 items = catalog.listings(db)
-                text = f"<b>↗  Витрина FunPay</b>   ·   {len(items)}\n{stamp(db.get('catalog'))} UTC\nВыберите лот для привязки склада и поднятия."
+                text = f"<b>↗  Витрина FunPay</b>   ·   {len(items)}\n{stamp(db.get('catalog'))} МСК\nВыберите лот для привязки склада и поднятия."
                 if db.get("catalog_error"):
                     text += "\n⚠️ Не удалось обновить витрину."
                 for lot in items[offset : offset + 7]:
@@ -869,7 +877,7 @@ class Dashboard:
             if nav:
                 row(*nav)
         elif action == "boost":
-            text = "<b>Поднятие лотов</b>   /   UTC"
+            text = "<b>Поднятие лотов</b>   /   МСК"
             for game in catalog.categories(self.c, db)[:40]:
                 r = db.rows("SELECT * FROM boosts WHERE game=?", game)
                 text += f"\n{game}  ·  " + (
@@ -971,7 +979,7 @@ class Dashboard:
             if not p.get("source"):
                 raise ValueError
             self.pending = ("pricing", arg, monotonic() + 300)
-            text = f"<b>{escape(arg)} · Расходы</b>\nПроцент комиссии, закупка за единицу и валюта. Например <code>5;40;RUB</code>. Если продажа уже за вычетом комиссии, введите 0 первым числом."
+            text = f"<b>{escape(arg)} · Расходы</b>\nКомиссия и закупка в рублях · <code>5;40</code>. Для другой валюты · <code>5;40;USD</code>. Если продажа уже за вычетом комиссии, введите 0 первым числом."
             row(btn("‹ Склад", "stock"))
         elif action in ("item", "add"):
             p = catalog.products(self.c, db).get(arg)
@@ -1007,7 +1015,7 @@ class Dashboard:
                     arg,
                 )
             r = db.rows("SELECT * FROM sales WHERE id=?", arg)[0]
-            text = f"<b>#{escape(arg)}   ·   {LABELS[r['state']]}</b>\n{escape((r['title'] or 'Без названия')[:300])}\n\n{r['price']} {escape(r['currency'])}   ·   {stamp(r['created'])} UTC\n{escape(r['note'])}"
+            text = f"<b>#{escape(arg)}   ·   {LABELS[r['state']]}</b>\n{escape((r['title'] or 'Без названия')[:300])}\n\n{r['price']} {escape(r['currency'])}   ·   {stamp(r['created'])} МСК\n{escape(r['note'])}"
             hint = {
                 "empty": "Пополните запас. Затем откройте заказ и верните его в очередь.",
                 "unknown": "Не отправляйте товар повторно. Сначала сверьте чат и списания поставщика. Резерв сохранён.",

@@ -1,14 +1,22 @@
 """Optional server-configured withdrawal. Never retry an uncertain money movement."""
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 
 from finance import cents, money
+from shop_time import MSK, midnight
+
+
+def hour(p):
+    return p["hour_msk"] if "hour_msk" in p else (p["hour_utc"] + 3) % 24
 
 
 def validate(p):
-    for k in ("account", "lot_id", "minimum", "limit", "reserve", "hour_utc"):
+    if ("hour_msk" in p) == ("hour_utc" in p):
+        raise ValueError("specify one payout hour")
+    slot = "hour_msk" if "hour_msk" in p else "hour_utc"
+    for k in ("account", "lot_id", "minimum", "limit", "reserve", slot):
         if type(p[k]) is not int or p[k] < 0:
             raise ValueError("payout")
     if (
@@ -17,7 +25,7 @@ def validate(p):
         or not p["lot_id"]
         or p["currency"] not in ("RUB", "USD", "EUR")
         or not 0 < p["minimum"] <= p["limit"]
-        or p["hour_utc"] > 23
+        or p[slot] > 23
     ):
         raise ValueError("payout")
     if p["mode"] == "live":
@@ -43,10 +51,12 @@ def tick(p, db, fp, clock=None):
     if not p or db.get("run") != "1" or db.get("payout_pause") == "1":
         return
     validate(p)
-    ts = clock or datetime.now(UTC)
+    ts = clock.astimezone(MSK) if clock else datetime.now(MSK)
     day = ts.date().isoformat()
-    if ts.hour != p["hour_utc"] or db.rows(
-        "SELECT 1 FROM payouts WHERE day=? OR state='pending'", day
+    if ts.hour != hour(p) or db.rows(
+        "SELECT 1 FROM payouts WHERE day=? OR created>=? OR state='pending'",
+        day,
+        midnight(ts.timestamp()),
     ):
         return
     amount = preview(p, fp)
@@ -104,7 +114,7 @@ def show(p, db):
     if not p:
         return text + "\nМодуль выключен. Для настройки откройте инструкцию на VPS."
     mode = "Симуляция" if p["mode"] == "simulate" else "Реальные заявки"
-    text += f"\n{mode} · {p['hour_utc']:02}:00 UTC\nЛимит {p['limit']} {p['currency']} · оставить {p['reserve']}"
+    text += f"\n{mode} · {hour(p):02}:00 МСК\nЛимит {p['limit']} {p['currency']} · оставить {p['reserve']}"
     if db.get("payout_pause") == "1":
         text += "\n⏸ Заблокировано до сверки на сервере"
     names = {
@@ -115,7 +125,5 @@ def show(p, db):
         "pending": "Отправка",
     }
     for r in db.rows("SELECT * FROM payouts ORDER BY day DESC LIMIT 7"):
-        text += (
-            f"\n{r['day']} · {names[r['state']]} · {money(r['amount'])} {r['currency']}"
-        )
+        text += f"\n{datetime.fromtimestamp(r['created'], MSK):%Y-%m-%d} · {names[r['state']]} · {money(r['amount'])} {r['currency']}"
     return text

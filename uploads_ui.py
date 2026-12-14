@@ -1,6 +1,6 @@
 """Owner-only Telegram controls for bulk listing publication."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from html import escape
 from time import monotonic
 
@@ -9,6 +9,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 import listing_ai
 import publishing as pub
 from shop import now
+from shop_time import MSK
 
 ACTIONS = {
     "uploads",
@@ -198,8 +199,8 @@ def page(ui, action, arg):
         text = f"<b>№{r['id']}  ·  {pub.STATES[r['state']]}</b>\n{escape(r['title'])}\n{escape(r['description'][:300])}\n\nРаздел {r['section']}   ·   {r['price']} {r['currency']} × {r['qty']}\nПопыток отправки · {r['attempts']}\n{escape(r['note'])}"
         if r["due"] > now() and r["state"] in ("probe", "queued", "verify"):
             text += "\nПроверка после " + datetime.fromtimestamp(
-                r["due"], UTC
-            ).strftime("%d.%m %H:%M UTC")
+                r["due"], MSK
+            ).strftime("%d.%m %H:%M МСК")
         if r["lot"]:
             row(
                 InlineKeyboardButton(

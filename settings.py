@@ -103,6 +103,7 @@ def read(path):
         if "fee_percent" in p and finance.cents(p["fee_percent"]) > 10000:
             raise ValueError("fee")
         if "unit_cost" in p:
+            p.setdefault("cost_currency", "RUB")
             finance.cents(p["unit_cost"])
             if p.get("cost_currency") not in ("RUB", "USD", "EUR"):
                 raise ValueError("cost")

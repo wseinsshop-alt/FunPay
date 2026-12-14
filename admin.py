@@ -6,7 +6,7 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 import telebot
@@ -16,11 +16,12 @@ import kosell
 import supplier
 from settings import read
 from shop import Store, api, connect
+from shop_time import MSK
 
 
 def backup(source, folder):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    file = folder / datetime.now(UTC).strftime("pulse-%Y%m%d-%H%M%S-%f.sqlite")
+    file = folder / datetime.now(MSK).strftime("pulse-%Y%m%d-%H%M%S-%f.sqlite")
     file.touch(mode=0o600, exist_ok=False)
     try:
         with (

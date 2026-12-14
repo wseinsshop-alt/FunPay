@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from html import escape
 
 import requests
@@ -12,6 +12,7 @@ import finance
 import kosell
 import renewals
 from shop import now
+from shop_time import MSK
 
 STATUS = {
     "done": "Выдача завершена.",
@@ -49,7 +50,7 @@ def claim(db, key, seconds):
 
 
 def budget(db, conf):
-    day = datetime.now(UTC).date().isoformat()
+    day = datetime.now(MSK).date().isoformat()
     with db.tx() as conn:
         if not conn.execute(
             """INSERT INTO meta(k,v) VALUES(?, '1')

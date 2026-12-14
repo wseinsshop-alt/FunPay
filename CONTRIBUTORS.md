@@ -1,7 +1,7 @@
 # Участники
 
 - [wseinsshop-alt](https://github.com/wseinsshop-alt) — владелец проекта и автор требований.
-- [Codex от OpenAI](https://openai.com/codex/) — реализация, тесты и документация.
+- [Codex от OpenAI](https://openai.com/codex/) — разработка Pulse, московское время и расчёты по валютам, тесты и документация.
 
 ## Зависимости
 

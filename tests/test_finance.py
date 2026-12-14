@@ -158,3 +158,22 @@ def test_install_without_dependencies(tmp_path, monkeypatch):
     parsed = read(path)
     assert parsed["assistant"]["keys"] == ["one", "two"]
     assert parsed["panels"]["kosell"]["key"] == "panel"
+
+
+def test_moscow_midnight(db, cfg):
+    from dashboard import stamp
+    from shop_time import midnight
+
+    start = datetime(2026, 1, 1, 21, tzinfo=UTC)
+    ts = int(start.timestamp())
+    assert midnight(ts) == ts and midnight(ts - 1) == ts - 86400
+    assert stamp(ts) == "02.01 · 00:00"
+    fp = Mock(id=42)
+    fp.get_balance.return_value.available_rub = 600
+    cfg["hour_utc"] = 21
+    payout.tick(cfg, db, fp, start)
+    del cfg["hour_utc"]
+    cfg["hour_msk"] = 0
+    payout.tick(cfg, db, fp, start)
+    fp.get_balance.assert_called_once()
+    assert db.rows("SELECT day FROM payouts")[0][0] == "2026-01-02"

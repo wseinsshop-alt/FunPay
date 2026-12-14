@@ -5,6 +5,8 @@ import time
 from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 
+from shop_time import midnight
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger(
     oid TEXT PRIMARY KEY, gross INTEGER NOT NULL,fee INTEGER,cost INTEGER,refund INTEGER DEFAULT 0,
@@ -130,7 +132,7 @@ def check_refunds(db, fp):
 def profit(db, days, offset):
     if days not in (1, 7, 30) or offset < 0:
         raise ValueError
-    since = (int(time.time()) // 86400 - days + 1) * 86400
+    since = midnight(time.time(), days)
     condition = """ FROM sales LEFT JOIN ledger ON sales.id=oid WHERE sales.state IN ('done','manual')
         AND created>=?"""
     valid = "fee IS NOT NULL AND cost IS NOT NULL AND refund IS NOT NULL"
@@ -143,7 +145,7 @@ def profit(db, days, offset):
         + condition
         + " AND "
         + valid
-        + " GROUP BY currency",
+        + " GROUP BY currency ORDER BY currency!='RUB',currency",
         since,
     )
     lots = db.rows(
@@ -151,11 +153,11 @@ def profit(db, days, offset):
         + condition
         + " AND "
         + valid
-        + " GROUP BY sku,currency ORDER BY currency,profit DESC,sku LIMIT 7 OFFSET ?",
+        + " GROUP BY sku,currency ORDER BY currency!='RUB',currency,profit DESC,sku LIMIT 7 OFFSET ?",
         since,
         offset,
     )
-    text = f"<b>Чистая прибыль · {days} дн.</b>   /   UTC\n"
+    text = f"<b>Чистая прибыль · {days} дн.</b>   /   МСК\n"
     for cur, net in totals:
         text += f"\n<b>{money(net)} {escape(cur)}</b>"
     if not totals:

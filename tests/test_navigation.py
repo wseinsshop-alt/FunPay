@@ -39,7 +39,9 @@ def test_daily_home_and_attention(ui):
     db = ui.db
     db.set("sync", now())
     db.set("run", 1)
-    today = now() // 86400 * 86400
+    from shop_time import midnight
+
+    today = midnight(now())
     for oid, state, price, cur, created in [
         ("A", "done", 1280, "RUB", today),
         ("B", "done", 2, "USD", today),

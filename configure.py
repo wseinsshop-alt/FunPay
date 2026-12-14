@@ -13,23 +13,26 @@ def setup(path, extras=False):
         read(path)
         print("  ✓ Сохраняю текущие настройки")
         return
-    print("  ① Telegram   ·   управление только для владельца")
+    print("  Ввод токена, cookie и ключей скрыт.")
+    print("  01  Telegram  /  Владелец")
     while (
-        not (owner := input("    Ваш числовой Telegram ID › ").strip()).isascii()
+        not (owner := input("    Ваш Telegram ID › ").strip()).isascii()
         or not owner.isdecimal()
         or int(owner) < 1
     ):
-        print("    Нужен положительный номер пользователя без @.")
+        print("    Введите числовой ID без @.")
     owner = int(owner)
     while not re.fullmatch(
-        r"\d+:[\w-]{25,}", token := getpass("    Токен @BotFather · скрыт › ").strip()
+        r"\d+:[\w-]{25,}", token := getpass("    Токен @BotFather › ").strip()
     ):
-        print("    Проверьте формат токена и вставьте его целиком.")
-    print("\n  ② FunPay   ·   данные одной сессии браузера")
-    print("    DevTools → Application → Cookies → funpay.com")
+        print("    Вставьте токен целиком.")
+    print("\n  02  FunPay  /  Браузер")
+    print(
+        "    Откройте DevTools. Возьмите оба значения из одной сессии.\n    Application → Cookies → funpay.com"
+    )
     while not (key := getpass("    golden_key · скрыт › ").strip()):
         print("    Вставьте значение cookie.")
-    print("    DevTools → Network → Headers → User-Agent")
+    print("    Network → Headers → User-Agent")
     while not (ua := input("    User-Agent › ").strip()):
         print("    Вставьте строку браузера.")
     data = Path("config.example.toml").read_text().splitlines()
@@ -39,10 +42,10 @@ def setup(path, extras=False):
         if k in values:
             data[i] = f"{k} = {json.dumps(values[k], ensure_ascii=False)}"
     if extras:
-        print("\n  ③ Дополнения   ·   Enter пропускает настройку")
-        provider = getpass("  Ключ KOSell › ").strip()
+        print("\n  03  Дополнения\n    Enter пропускает поле.")
+        provider = getpass("    Ключ KOSell › ").strip()
         while True:
-            keys = getpass("  Ключи OpenAI через запятую › ").strip()
+            keys = getpass("    Ключи OpenAI через запятую › ").strip()
             parts = [k.strip() for k in keys.split(",")]
             if not keys or (
                 len(set(parts)) == len(parts) <= 20
@@ -54,7 +57,7 @@ def setup(path, extras=False):
             data.extend(["", "[panels.kosell]", f"key = {json.dumps(provider)}"])
         if keys:
             guide = (
-                input("  Инструкция консультанту › ").strip()
+                input("    Инструкция консультанту › ").strip()
                 or "Товар приходит в чат FunPay. При сложностях позови продавца."
             )
             data.extend(
@@ -74,6 +77,7 @@ def setup(path, extras=False):
             stream.write("\n".join(data) + "\n")
         read(tmp)
         tmp.replace(path)
+        print("  ✓ Настройки проверены и сохранены.")
     finally:
         tmp.unlink(missing_ok=True)
 

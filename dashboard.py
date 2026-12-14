@@ -354,19 +354,28 @@ class Dashboard:
             "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency ORDER BY currency!='RUB',currency",
             midnight(clock),
         )
-        sales = "  ·  ".join(
-            f"{total:,.2f} {escape(cur)}".replace(",", " ") for cur, _, total in today
+        sales = "\n".join(
+            f"<b>{total:,.2f} {escape(cur)}</b>".replace(",", " ")
+            for cur, _, total in today
         )
         mode = "🟢 Работает" if running else "⏸ На паузе"
         if running and (stale or db.get("error") or until > clock):
             mode = "🟠 Ждём FunPay"
-        lines = [
-            f"<b>◆  PULSE</b>   ·   {mode}",
-            "",
-            f"<b>Сегодня · МСК</b>   /   Выдано заказов · {sum(n for _, n, _ in today)}",
-            f"Выручка   <b>{sales or '—'}</b>",
-            f"В очереди · {counts.get('new', 0)}   /   У поставщика · {counts.get('panel', 0)}",
-        ]
+        lines = [f"<b>◆  PULSE</b>   ·   {mode}"]
+        if needs:
+            lines.append(f"⚠️ <b>Требуют проверки · {needs}</b>")
+            row(btn(f"🔎 Проверить заказы · {needs}", "attention", "primary"))
+        lines.extend(
+            [
+                "",
+                "<b>Сегодня · МСК</b>",
+                f"Выдано заказов · {sum(n for _, n, _ in today)}",
+                f"Выручка · {sales}" if sales else "Выручка · —",
+                "",
+                "<b>Сейчас</b>",
+                f"В очереди · {counts.get('new', 0)}   /   У поставщика · {counts.get('panel', 0)}",
+            ]
+        )
         if counts.get("sending"):
             lines.append(f"Идёт выдача · {counts['sending']}")
         uploads = db.rows(
@@ -392,13 +401,13 @@ class Dashboard:
             lines.append(f"Синхронизация · {stamp(sync)} МСК")
             if not running and not catalog.products(self.c, db):
                 lines.append("Для автовыдачи выберите лот и привяжите склад.")
-        if needs:
-            row(btn(f"🔎 Проверить заказы · {needs}", "attention", "primary"))
         if db.get("alert_failed"):
             lines.append(
                 "⚠️ Сбой уведомления · " + stamp(db.get("alert_failed")) + " МСК"
             )
             row(btn("Отметить сбой прочитанным", "ack"))
+        if not running:
+            row(btn("Проверить магазин", "check"))
         unread = len(self.inbox.chats)
         row(
             btn("🧾 Заказы", "orders"),
@@ -420,8 +429,13 @@ class Dashboard:
         db = self.db
         products = catalog.products(self.c, db)
         sync = int(db.get("sync", 0))
+        clock = now()
+        until = int(db.get("fp_after", 0))
         health = bool(
-            sync and now() - sync <= 3 * self.c["interval"] and not db.get("error")
+            sync
+            and clock - sync <= 3 * self.c["interval"]
+            and not db.get("error")
+            and until <= clock
         )
         rows = dict(db.rows("SELECT state,count(*) FROM sales GROUP BY state"))
         available = dict(
@@ -443,26 +457,38 @@ class Dashboard:
             if len(hits) != 1 or hits[0]["id"] != p["source"] or hits[0]["auto"]:
                 missing.append(sku)
         needed = sum(rows.get(k, 0) for k in ("empty", "review", "unknown"))
-        text = [
-            "<b>◆  Проверка магазина</b>",
-            f"{'🟢' if health else '⚠️'} Заказы · {stamp(sync)} МСК",
-            f"В очереди · {rows.get('new', 0)}   /   Проверить · {needed}",
-        ]
-        if not health or int(db.get("fp_after", 0)) > now():
-            text.append("Проверьте связь и паузу запросов в «Системе».")
+        text = ["<b>◆  Проверка магазина</b>"]
+        if until > clock:
+            text.append(f"⏳ Запросы на паузе до {stamp(until)} МСК")
+        elif not sync and not db.get("error"):
+            text.append("⚪ Первая синхронизация ещё не завершена.")
+        elif not health:
+            text.append("⚠️ Проверьте подключение к FunPay.")
+        else:
+            text.append("🟢 Данные заказов актуальны")
+        if sync:
+            text.append(f"Синхронизация · {stamp(sync)} МСК")
+        if not health:
             kb.row(btn("Система", "status"))
+        text.extend(
+            [
+                "",
+                "<b>Заказы</b>",
+                f"В очереди · {rows.get('new', 0)}   /   Проверить · {needed}",
+            ]
+        )
         if needed:
             kb.row(btn(f"Разобрать заказы · {needed}", "attention", "primary"))
         if rows.get("unknown"):
             text.append(
                 f"⚠️ Без подтверждения выдачи · {rows['unknown']}. Сверьте чаты и списания."
             )
+        text.extend(["", f"<b>Склад</b>   ·   Позиций {len(stock)}"])
         if not products:
             text.append("Нет правил выдачи. Откройте лот и привяжите склад.")
             kb.row(btn("Выбрать лот", "lots"))
-        text.extend(
-            ["", f"<b>Склад</b>   /   Пусто · {len(empty)}   /   Мало · {len(low)}"]
-        )
+        if stock:
+            text.append(f"Пусто · {len(empty)}   /   Мало · {len(low)}")
         for sku in (empty + low)[:3]:
             title = " ".join(stock[sku]["title"].split())
             kb.row(btn(f"{available.get(sku, 0)} шт. · {title[:28]}", "item:" + sku))
@@ -477,6 +503,7 @@ class Dashboard:
             kb.row(btn("Витрина", "lots"))
         blocked = db.rows("SELECT count(*) FROM uploads WHERE state='blocked'")[0][0]
         if blocked:
+            text.extend(["", f"⚠️ <b>Публикации</b>   ·   Заблокировано {blocked}"])
             kb.row(btn(f"Проблемные публикации · {blocked}", "uploads"))
         text.extend(
             ["", f"<b>Поставщики</b>   /   Правил · {len(products) - len(stock)}"]
@@ -486,7 +513,7 @@ class Dashboard:
             text.append(f"Лимиты остатка · {limits} из {len(self.c['panels'])} панелей")
             kb.row(btn("Лимиты и балансы", "panels"))
         text.append(
-            "\nПо сохранённым данным. Балансы и доступность API здесь не проверяются."
+            "\n<i>По сохранённым данным. Балансы и доступность API здесь не проверяются.</i>"
         )
         kb.row(btn("↻ Проверить", "check"), btn("⌂ Главное меню", "home"))
         return "\n".join(text), kb
@@ -594,6 +621,7 @@ class Dashboard:
                 "<b>3. Проверьте очередь</b>\nОтметьте выданное вручную. На главной нажмите «Запустить» → «Включить».\n\n"
                 "Для срочной остановки отправьте /pause. Уже отправленные запросы могут завершиться."
             )
+            row(btn("Проверить магазин", "check", "primary"))
             row(btn("Система", "status"), btn("Лоты", "lots"))
             row(btn("Склад", "stock"), btn("Заказы", "orders"))
         elif action == "confirm":

@@ -177,3 +177,37 @@ def test_brand_is_optional(ui):
     ui.page("applybrand")
     ui.bot.set_my_profile_photo.assert_called_once()
     ui.bot.set_my_description.assert_called_once()
+
+
+def test_paused_shortcut_and_first_sync(ui):
+    assert "check" in actions(ui.home()[1])
+    text, menu = ui.page("check")
+    assert "Первая синхронизация" in text and "нет данных МСК" not in text
+    assert {"status", "lots", "home"} <= set(actions(menu))
+    assert "check" in actions(ui.page("help")[1])
+    assert not ui.db.get("run")
+
+
+def test_check_distinguishes_cooldown_from_success(ui):
+    ui.bot.reset_mock()  # Ignore Telegram handler registration during setup.
+    ui.db.set("sync", now())
+    assert "🟢" in ui.page("check")[0]
+    ui.db.set("fp_after", now() + 180)
+    text, menu = ui.page("check")
+    assert "на паузе до" in text and "🟢" not in text
+    assert "status" in actions(menu)
+    assert not ui.bot.mock_calls
+
+
+def test_attention_before_connection_actions(ui):
+    ui.db.rows("INSERT INTO sales(id,state) VALUES('pending','unknown')")
+    ui.db.set("error", "offline")
+    text, menu = ui.home()
+    assert actions(menu)[:2] == ["attention", "status"]
+    assert (
+        text.index("Требуют проверки · 1")
+        < text.index("Сегодня")
+        < text.index("Сейчас")
+    )
+    assert "offline" not in text
+    assert "Проверьте подключение" in ui.page("check")[0]

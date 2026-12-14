@@ -15,7 +15,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: shellcheck install.sh scripts/deps.sh scripts/funpay-pulse scripts/pulse-update
+      - run: shellcheck install.sh scripts/deps.sh scripts/funpay-pulse scripts/pulse-update tests/installer.sh
+      - run: bash tests/installer.sh
       - run: python -S -c "import configure"
       - run: ./scripts/deps.sh
       - run: .venv/bin/pip install pytest ruff==0.17.7

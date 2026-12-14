@@ -59,7 +59,7 @@ python3 configure.py "$conf"
 chmod 600 "$conf"
 pulse_step 3 "${steps[2]}"
 release=$(mktemp -d "$base/release.XXXXXXXX")
-install -m 644 listing_ai.py payout.py finance.py pacing.py notices.py publishing.py uploads_ui.py support.py admin.py inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
+install -m 644 chat_bot.py supplier.py listing_ai.py payout.py finance.py pacing.py notices.py publishing.py uploads_ui.py support.py admin.py inbox.py catalog.py main.py dashboard.py shop.py kosell.py settings.py requirements.txt "$release/"
 install -Dm644 docs/avatar.jpg "$release/docs/avatar.jpg"
 install -Dm755 scripts/deps.sh "$release/scripts/deps.sh"
 revision=${PULSE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo archive)}

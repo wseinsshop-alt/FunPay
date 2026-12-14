@@ -101,6 +101,10 @@ def generate(conf, db, section, raw, currency):
         raise ValueError(
             "Не удалось проверить ответ ИИ. В очередь ничего не добавлено. Уточните факты о товарах."
         ) from None
+    return preview(items, section, currency)
+
+
+def preview(items, section, currency):
     lines = [f"<b>✨ Черновик · {len(items)} шт.</b>\n{escape(section[:90])}"]
     for title, price, qty, desc in items:
         lines.append(
@@ -110,3 +114,59 @@ def generate(conf, db, section, raw, currency):
         "Сверьте условия. После подтверждения включённая очередь создаст активные лоты."
     )
     return "\n\n".join(lines), items
+
+
+PRESETS = {
+    "steam": (
+        "Steam",
+        "Игра и издание",
+        "Регион",
+        "Способ получения",
+        "Проверьте регион аккаунта и наличие основной игры, если покупаете дополнение.",
+    ),
+    "game": (
+        "Игровой ключ",
+        "Игра и издание",
+        "Регион",
+        "Платформа",
+        "Убедитесь, что ключ подходит для вашей платформы и региона. Для активации используйте официальный клиент.",
+    ),
+    "gift": (
+        "Подарочная карта",
+        "Сервис и номинал с валютой",
+        "Страна",
+        "Способ активации",
+        "Сверьте страну и валюту карты с настройками аккаунта. Не передавайте код третьим лицам.",
+    ),
+    "sub": (
+        "Подписка",
+        "Сервис и тариф",
+        "Регион",
+        "Срок и условия подключения",
+        "Проверьте доступность тарифа и совместимость с действующей подпиской.",
+    ),
+}
+
+
+def preset(key, section, raw, currency):
+    label, _, area, detail, rule = PRESETS[key]
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    rows = raw.strip().splitlines()
+    if not 1 <= len(rows) <= 5:
+        raise ValueError("Пришлите от 1 до 5 строк.")
+    for row in rows:
+        values = [x.strip() for x in row.split(";")]
+        if len(values) != 5 or not all(values) or any(len(x) > 90 for x in values[2:]):
+            raise ValueError(
+                "Нужно 5 полей. Используйте до 90 символов в каждом текстовом поле."
+            )
+        price, qty, name, region, terms = values
+        title = f"{label} · {name} · {region} · {terms}"
+        desc = f"{label} — {name}\n{area} · {region}\n{detail} · {terms}\n\nПеред оплатой\n{rule}\n\nЕсли возник вопрос, напишите в чат заказа на FunPay. Не отправляйте пароли или коды входа."
+        if len(title) > 100:
+            raise ValueError(
+                "Сократите название или условия. Заголовок вместе с параметрами должен уместиться в 100 символов."
+            )
+        writer.writerow((title, price, qty, desc))
+    return preview(publishing.parse(buf.getvalue()), section, currency)

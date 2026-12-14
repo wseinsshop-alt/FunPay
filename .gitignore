@@ -12,3 +12,6 @@ codes.txt
 *.sqlite-*
 *.toml.tmp
 config.tmp
+
+chat.token
+chat.tmp

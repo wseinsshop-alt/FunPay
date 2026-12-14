@@ -17,6 +17,7 @@ ACTIONS = {
     "upfind",
     "upnew",
     "upai",
+    "uppreset",
     "uprow",
     "upretry",
     "upcancel",
@@ -43,6 +44,9 @@ def preview(ui, kind, target, raw, kb):
             f"Найдено разделов · {len(results)}. Выберите раздел или уточните запрос.",
             None,
         )
+    if kind == "uppreset":
+        section, _, currency, key = target
+        return listing_ai.preset(key, ui.sections[section], raw, currency)
     section, template, currency = target
     if kind == "upai":
         return listing_ai.generate(
@@ -114,6 +118,26 @@ def page(ui, action, arg):
     elif action == "upfind":
         ui.pending = ("upfind", None, monotonic() + 300)
         text = "<b>Поиск раздела</b>\nПришлите ID раздела, часть названия игры или услуги. Если раздел требует особые параметры, выберите существующий лот как шаблон."
+    elif action == "uppreset":
+        key, sid, template = arg.split(":")
+        section = int(sid)
+        if section not in ui.sections or ui.currency not in ("RUB", "USD", "EUR"):
+            return "Дождитесь загрузки каталога.", kb.row(
+                btn("‹ Публикации", "uploads")
+            )
+        label, name, area, detail, rule = listing_ai.PRESETS[key]
+        ui.pending = (
+            action,
+            (section, int(template), ui.currency, key),
+            monotonic() + 300,
+        )
+        text = f"<b>{label} · {escape(ui.sections[section])}</b>\n\nЗаполните до 5 строк по образцу. Цена в {ui.currency}.\n\n<code>Цена;Количество;{name};{area};{detail}</code>\n\n{rule}\n\nЭто подсказка покупателю. Сверьте правила выбранного раздела. Не вставляйте ключи активации."
+        row(
+            InlineKeyboardButton(
+                "Правила FunPay ↗", url="https://funpay.com/trade/info"
+            )
+        )
+        row(btn("‹ Сменить шаблон", f"upnew:{sid}:{template}"))
     elif action in ("upnew", "upai"):
         section, template = map(int, arg.split(":"))
         if section not in ui.sections or ui.currency not in ("RUB", "USD", "EUR"):
@@ -137,8 +161,15 @@ def page(ui, action, arg):
         else:
             text = (
                 header
-                + f"\n\nВыберите ИИ для подготовки текста или пришлите готовые лоты текстом или CSV в UTF-8 без заголовка. До 500 строк. Цена в {ui.currency}.\n\n<code>Название;Цена;Количество;Описание</code>\n\nНе добавляйте пароли или товары для выдачи. Проверьте правила раздела."
+                + f"\n\nВыберите шаблон или ИИ. Можно прислать готовые лоты текстом или CSV в UTF-8 без заголовка. До 500 строк. Цена в {ui.currency}.\n\n<code>Название;Цена;Количество;Описание</code>\n\nНе добавляйте пароли или товары для выдачи. Проверьте правила раздела."
             )
+            for pair in (("steam", "game"), ("gift", "sub")):
+                row(
+                    *(
+                        btn(listing_ai.PRESETS[k][0], f"uppreset:{k}:{arg}")
+                        for k in pair
+                    )
+                )
             row(btn("✨ Написать с ИИ", "upai:" + arg, "primary"))
         row(
             InlineKeyboardButton(

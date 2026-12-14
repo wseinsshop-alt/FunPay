@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 import finance
 import payout
+import supplier
 
 
 def positive(n):
@@ -53,6 +54,9 @@ def read(path):
     for name, p in c.setdefault("panels", {}).items():
         if not re.fullmatch("[a-zA-Z0-9_-]{1,24}", name) or not p["key"].strip():
             raise ValueError("provider")
+        if name == "reloadly":
+            supplier.validate(p)
+            continue
         if name == "kosell":
             continue
         if not valid_url(p["url"]) or not p["key"].strip():
@@ -106,6 +110,18 @@ def read(path):
             if "panel" in p or not positive(p["lot"]) or p["lot"] in lots:
                 raise ValueError("lot")
             lots.add(p["lot"])
+        if p.get("panel") == "reloadly":
+            if (
+                "reloadly" not in c["panels"]
+                or not all(positive(p[k]) for k in ("product_id", "face", "max_price"))
+                or not re.fullmatch("[A-Z]{2}", p["country"])
+                or not all(
+                    re.fullmatch("[A-Z]{3}", p[k])
+                    for k in ("face_currency", "currency")
+                )
+            ):
+                raise ValueError("gift card")
+            continue
         if p.get("panel") == "kosell":
             if (
                 "kosell" not in c["panels"]

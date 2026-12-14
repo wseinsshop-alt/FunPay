@@ -13,6 +13,7 @@ import telebot
 
 import catalog
 import kosell
+import supplier
 from settings import read
 from shop import Store, api, connect
 
@@ -50,7 +51,9 @@ def doctor(c):
     fp.get_sales(state="paid")
     print(f"✓ FunPay ID {fp.id} · заказы доступны")
     for name, p in c["panels"].items():
-        if name == "kosell":
+        if name == "reloadly":
+            supplier.client(p)("/accounts/balance")["balance"]
+        elif name == "kosell":
             kosell.call(p, "account/balance")["balance_rub"]
         else:
             api(p, "balance")["balance"]

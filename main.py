@@ -166,6 +166,7 @@ def main():
         )
     except Exception as e:
         raise SystemExit(f"Telegram недоступен ({type(e).__name__})") from None
+    ui.relay.restore()
     worker = Worker(c, db, lambda oid: None)
     threading.Thread(target=notices.watch, args=(ui,), daemon=True).start()
     threading.Thread(target=poll, args=(worker, ui), daemon=True).start()

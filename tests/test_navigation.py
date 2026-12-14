@@ -88,3 +88,90 @@ def test_stock_recovery(ui):
     assert "stock-code" not in text and db.count("sku") == 1
     assert "attention" in actions(menu)
     assert db.rows("SELECT state FROM sales WHERE id='Z'")[0][0] == "empty"
+
+
+def test_chat_bot(ui, monkeypatch):
+    ui.c["token"] = "111:" + "A" * 32
+    bot = Mock()
+    bot.get_me.return_value = SimpleNamespace(id=222, username="SecondBot")
+    bot.get_webhook_info.return_value.url = ""
+    monkeypatch.setattr("chat_bot.telebot.TeleBot", Mock(return_value=bot))
+    monkeypatch.setattr("chat_bot.threading.Thread", Mock())
+    ui.page("chatconnect")
+    ui.message(SimpleNamespace(text="222:" + "B" * 32, message_id=5))
+    ui.bot.delete_message.assert_called_once_with(77, 5)
+    assert ui.relay.path.stat().st_mode & 0o777 == 0o600
+    ui.db.set("run", 1)
+    assert "Входящие" in ui.relay.ui.page("off")[0]
+    assert ui.db.get("run") == "1"
+    ui.report("preview", "1-2")
+    assert bot.send_message.call_args.args == (77, "preview")
+    assert b"B" * 32 not in ui.db.path.read_bytes()
+    ui.page("chatforget")
+    assert not ui.relay.path.exists() and ui.relay.ui is None
+
+
+def test_limits(ui):
+    import supplier
+
+    ui.c["panels"]["a"] = {}
+    ui.page("limitset:a")
+    ui.message(SimpleNamespace(text="10,25 RUB"))
+    ui.page("commit:" + ui.draft[0])
+    supplier.check_limit(ui.db, "a", "RUB", "12.25", 2)
+    with pytest.raises(supplier.LowBalance):
+        supplier.check_limit(ui.db, "a", "RUB", "12.24", 2)
+    with pytest.raises(ValueError):
+        supplier.check_limit(ui.db, "a", "USD", "12.25", 2)
+    ui.page("limitoff:a")
+    supplier.check_limit(ui.db, "a", "RUB", "12.24", 2)
+    ui.page("limiton:a")
+    assert ui.db.get("floor:a") == "1025"
+
+
+@pytest.mark.parametrize("key", ["steam", "game", "gift", "sub", "ai"])
+def test_listing_draft(ui, key, monkeypatch):
+    ui.c["assistant"] = {"keys": ["test"]}
+    ui.sections = {2: "Товары"}
+    ui.currency = "RUB"
+    ui.page("upai:2:0" if key == "ai" else f"uppreset:{key}:2:0")
+    response = Mock()
+    response.json.return_value = {
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": '{"1":{"title":"Pass","description":"Описание"}}',
+                    }
+                ],
+            }
+        ],
+    }
+    ask = Mock(return_value=response)
+    monkeypatch.setattr("support.ask_ai", ask)
+    ui.message(
+        SimpleNamespace(
+            text="100;2;Товар" if key == "ai" else "100;2;Товар;США;Платформа"
+        )
+    )
+    assert ask.call_count == int(key == "ai")
+    assert not ui.db.rows("SELECT * FROM uploads")
+    ui.page("commit:" + ui.draft[0])
+    row = ui.db.rows("SELECT * FROM uploads")[0]
+    assert (
+        row["price"] == "100"
+        and row["qty"] == 2
+        and row["section"] == 2
+        and row["description"]
+    )
+
+
+def test_brand_is_optional(ui):
+    ui.page("brand")
+    ui.bot.set_my_name.assert_not_called()
+    ui.page("applybrand")
+    ui.bot.set_my_profile_photo.assert_called_once()
+    ui.bot.set_my_description.assert_called_once()

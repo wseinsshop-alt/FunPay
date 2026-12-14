@@ -558,3 +558,64 @@ def test_kosell_limit(w, monkeypatch):
     w.sync()
     assert state(w) == "review"
     req.assert_not_called()
+
+
+@pytest.mark.parametrize("scenario", ["ok", "low", "timeout", "sandbox"])
+def test_reloadly(w, scenario, monkeypatch):
+    w.fp.get_order.return_value.amount = 1
+    w.c["panels"]["reloadly"] = dict(
+        mode="sandbox" if scenario == "sandbox" else "live", email="example@example.org"
+    )
+    w.c["products"]["test"].update(
+        panel="reloadly",
+        product_id=7,
+        country="US",
+        face=10,
+        face_currency="USD",
+        currency="USD",
+        max_price=11,
+    )
+    w.db.set("currency:reloadly", "USD")
+    w.db.set("floor:reloadly", "500")
+    card = dict(
+        productId=7, quantity=1, countryCode="US", unitPrice=10, currencyCode="USD"
+    )
+    call = Mock(
+        side_effect=[
+            dict(
+                productId=7,
+                denominationType="FIXED",
+                country={"isoName": "US"},
+                senderCurrencyCode="USD",
+                recipientCurrencyCode="USD",
+                fixedRecipientToSenderDenominationsMap={"10.00": 10},
+                senderFee=0,
+            ),
+            dict(currencyCode="USD", balance=15 if scenario == "low" else 20),
+            TimeoutError()
+            if scenario == "timeout"
+            else dict(
+                transactionId=22,
+                amount=10,
+                product=card,
+                currencyCode="USD",
+                customIdentifier="fp-42-ABC",
+                status="SUCCESSFUL",
+            ),
+            [dict(cardNumber="sample-secret")],
+        ]
+    )
+    monkeypatch.setattr("supplier.client", Mock(return_value=call))
+    w.sync()
+    w.sync()
+    assert (
+        state(w)
+        == {"low": "review", "timeout": "unknown", "ok": "done", "sandbox": "review"}[
+            scenario
+        ]
+    )
+    assert w.fp.send_message.call_count == int(scenario == "ok")
+    assert sum(a.args[0] == "/orders" for a in call.call_args_list) == int(
+        scenario in ("ok", "timeout")
+    )
+    assert b"sample-secret" not in w.db.path.read_bytes()

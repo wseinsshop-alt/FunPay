@@ -11,6 +11,7 @@ import finance
 import kosell
 import notices
 import pacing
+import supplier
 from settings import positive, valid_url
 
 
@@ -253,7 +254,7 @@ class Worker:
         if panel == "kosell":
             if qty * p["hours"] > p["limit"]:
                 return self.finish(oid, "review", "Превышен лимит часов")
-        elif panel:
+        elif panel and panel != "reloadly":
             target = (
                 order.player
                 if p["field"] == "player"
@@ -263,6 +264,21 @@ class Worker:
                 return self.finish(oid, "review", "Проверьте ссылку и лимит")
         elif qty > 5:
             return self.finish(oid, "review", "Более 5 единиц")
+        if panel:
+            try:
+                card_api = supplier.preflight(self.db, self.c["panels"], p, qty, api)
+            except supplier.LowBalance:
+                return self.finish(
+                    oid,
+                    "review",
+                    f"{panel} · недостаточно средств с учётом лимита или превышена цена. Закупки не было.",
+                )
+            except Exception:
+                return self.finish(
+                    oid,
+                    "review",
+                    f"{panel} · проверьте режим, количество, валюту, цену и баланс. Закупки не было.",
+                )
         codes = self.db.reserve(oid, sku, qty, panel, p)
         if codes is None:
             self.notify(oid)
@@ -276,6 +292,29 @@ class Worker:
                 else:
                     finance.provider_cost(self.db, oid, data.get("price_paid"), "USD")
                 state = "panel"
+            elif panel == "reloadly":
+                external, body = supplier.purchase(
+                    card_api, self.c["panels"][panel], p, oid, self.db
+                )
+                latest = self.fp.get_order(oid)
+                if (
+                    latest.id != oid
+                    or latest.status.name != "PAID"
+                    or latest.order_secrets
+                    or latest.seller_id != self.fp.id
+                    or latest.buyer_id != row["buyer"]
+                    or latest.chat_id != order.chat_id
+                    or self.db.get("run") != "1"
+                ):
+                    raise ValueError("order changed")
+                sent = self.fp.send_message(
+                    order.chat_id,
+                    f"Спасибо за заказ #{oid}! Ваша карта\n" + body,
+                    interlocutor_id=row["buyer"],
+                )
+                if not sent.id or body not in (sent.text or ""):
+                    raise ValueError("delivery")
+                state = "done"
             elif panel:
                 result = api(
                     self.c["panels"][panel],

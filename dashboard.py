@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
@@ -12,11 +13,13 @@ from telebot.types import (
 )
 
 import catalog
+import chat_bot
 import finance
 import kosell
 import notices
 import payout
 import publishing
+import supplier
 import support
 import uploads_ui
 from inbox import Inbox
@@ -91,8 +94,10 @@ def report_text(db, days):
 
 
 class Dashboard:
-    def __init__(self, c, db, bot):
+    def __init__(self, c, db, bot, chat_only=False):
+        self.chat_only = chat_only
         self.c, self.db, self.bot, self.owner = c, db, bot, c["owner"]
+        self.relay = None if chat_only else chat_bot.Relay(self)
         self.sections = {}
         self.currency = None
         self.pending = self.draft = None
@@ -120,6 +125,22 @@ class Dashboard:
         )
 
     def report(self, text, key=None):
+        relay = getattr(self, "relay", None)
+        if relay and relay.path.exists():
+            if relay.ui and (not key or notices.enabled(self.db, "chat")):
+                try:
+                    kb = InlineKeyboardMarkup()
+                    if key:
+                        kb.row(btn("Ответить", "reply:" + key, "primary"))
+                    kb.row(btn("Все чаты", "inbox"))
+                    relay.ui.send(text, kb)
+                except Exception:
+                    self.db.alert(
+                        "issues",
+                        "⚠️ Проверьте переписку в FunPay. Чат-бот недоступен.",
+                        "inbox",
+                    )
+            return
         if not key:
             return self.db.alert("issues", text, "inbox")
         if not notices.enabled(self.db, "chat"):
@@ -152,6 +173,31 @@ class Dashboard:
     def message(self, m):
         pending = self.pending
         self.pending = self.draft = None
+        if chat_bot.TOKEN.search(m.text) or (
+            pending and pending[0] == "chatconnect" and not m.text.startswith("/")
+        ):
+            try:
+                self.bot.delete_message(self.owner, m.message_id)
+            except Exception:
+                return self.send(
+                    "Не удалось удалить сообщение. Удалите его вручную и замените токен в BotFather."
+                )
+            if (
+                not self.relay
+                or not pending
+                or pending[0] != "chatconnect"
+                or pending[2] < monotonic()
+            ):
+                return self.send(
+                    "Токен не использован. Для подключения откройте «Входящие» в основном боте."
+                )
+            try:
+                self.relay.connect(m.text.strip())
+            except Exception:
+                return self.send(
+                    "Не удалось подключить отдельного бота. Проверьте токен, отсутствие webhook и нажмите /start в новом боте."
+                )
+            return self.send(*self.page("inbox"))
         if not pending or m.text.startswith("/") or pending[2] < monotonic():
             section = {
                 "/pause": "off",
@@ -167,7 +213,7 @@ class Dashboard:
         kind, target, _ = pending
         token = token_hex(8)
         kb = InlineKeyboardMarkup()
-        if kind in ("upfind", "upnew", "upai"):
+        if kind in ("upfind", "upnew", "upai", "uppreset"):
             if kind == "upai":
                 self.send("✨ Готовлю тексты. Пока ничего не публикую.")
             try:
@@ -179,6 +225,17 @@ class Dashboard:
                 )
             if payload is None:
                 return self.send(text, kb)
+        elif kind == "floor":
+            match = re.fullmatch(
+                r"([0-9]{1,9}(?:[.,][0-9]{1,2})?)\s+([A-Z]{3})", m.text.strip().upper()
+            )
+            if not match or not (value := finance.cents(match[1].replace(",", "."))):
+                self.pending = pending
+                return self.send(
+                    "Укажите положительную сумму и валюту кошелька, например 500 RUB."
+                )
+            payload = (value, match[2])
+            text = f"<b>{escape(target)}</b> · оставить на балансе {finance.money(value)} {match[2]}? Другие валюты этой панели потребуют ручной проверки."
         elif kind == "pricing":
             parts = [x.strip().replace(",", ".") for x in m.text.split(";")]
             try:
@@ -230,11 +287,21 @@ class Dashboard:
                 )
             text = f"Ответ для <b>{escape(target.name)}</b>\n\n{escape(m.text)}"
             payload = m.text
+        if kind == "uppreset":
+            kb.row(
+                btn(
+                    "Изменить исходные данные",
+                    f"uppreset:{target[3]}:{target[0]}:{target[1]}",
+                )
+            )
+            target = target[:3]
+            kind = "upnew"
         if kind == "upai":
             kind = "upnew"
             kb.row(btn("Изменить исходные данные", f"upai:{target[0]}:{target[1]}"))
         self.draft = (token, kind, target, payload, monotonic() + 300)
         label = {
+            "floor": "Включить лимит",
             "reply": "Отправить",
             "add": "Пополнить",
             "upnew": "В очередь",
@@ -346,6 +413,34 @@ class Dashboard:
         row = kb.row
         action, _, arg = key.partition(":")
         db = self.db
+        if self.chat_only and action not in ("chat", "reply", "commit", "inbox"):
+            action = "inbox"
+        if self.chat_only and db.get("inbox") != "1":
+            return "Входящие выключены. Включите их в основном боте.", kb.row(
+                btn("Обновить", "inbox")
+            )
+        if (
+            not self.chat_only
+            and action in ("chat", "reply")
+            and self.relay.path.exists()
+        ):
+            action = "inbox"
+        if action == "chatconnect":
+            self.pending = ("chatconnect", None, monotonic() + 300)
+            return (
+                "<b>Отдельный бот для чатов</b>\n\n1. Создайте нового бота в @BotFather через /newbot.\n2. Откройте его и нажмите /start.\n3. Пришлите сюда только его токен в течение 5 минут.\n\nСообщение пройдёт через Telegram. Удалю его и сохраню токен на VPS. Включатся входящие и превью. Доступ только у владельца.",
+                kb.row(btn("Отмена", "inbox")),
+            )
+        if action == "chatremove":
+            return (
+                "Отключить бота и удалить его токен с VPS? Превью будут выключены. Для удаления самого бота используйте @BotFather.",
+                kb.row(
+                    btn("Отключить", "chatforget", "danger"), btn("Отмена", "inbox")
+                ),
+            )
+        if action == "chatforget":
+            self.relay.remove()
+            action = "inbox"
         if action in uploads_ui.ACTIONS:
             return uploads_ui.page(self, action, arg)
         if action in ("on", "off"):
@@ -536,11 +631,34 @@ class Dashboard:
             row(btn("↻ Обновить", "status"))
         elif action == "inbox":
             text = "<b>💬 Входящие</b>\nПоследние непрочитанные сообщения из личных чатов. Превью до 250 символов."
+            if not self.chat_only and self.relay.path.exists():
+                text = "<b>💬 Отдельный бот переписки</b>"
+                if self.relay.name:
+                    row(
+                        InlineKeyboardButton(
+                            "Открыть @" + self.relay.name,
+                            url="https://t.me/" + self.relay.name,
+                        )
+                    )
+                else:
+                    text += "\nНе удалось подключиться. Замените токен или перезапустите службу."
+                row(
+                    btn("Выключить входящие", "mute")
+                    if db.get("inbox") == "1"
+                    else btn("Включить входящие", "listen")
+                )
+                row(
+                    btn("Заменить токен", "chatconnect"), btn("Отключить", "chatremove")
+                )
+                return text, kb.row(btn("⌂ Главное меню", "home"))
+            if not self.chat_only:
+                row(btn("＋ Бот для чатов", "chatconnect", "primary"))
             if db.get("inbox") == "1":
                 if not self.inbox.chats:
                     text += "\n\nНепрочитанных диалогов пока нет."
-                row(btn("Выключить входящие", "mute"))
-                row(btn("Автоответы", "automation"), btn("Уведомления", "notices"))
+                if not self.chat_only:
+                    row(btn("Выключить входящие", "mute"))
+                    row(btn("Автоответы", "automation"), btn("Уведомления", "notices"))
                 for msg in list(self.inbox.chats.values())[:20]:
                     row(btn(f"{msg.name}  ·  {msg.text[:25]}", "chat:" + msg.key))
             else:
@@ -577,6 +695,17 @@ class Dashboard:
             if not draft or draft[0] != arg or draft[-1] < monotonic():
                 return "Черновик закрыт или устарел.", kb.row(btn("В меню", "home"))
             _, kind, target, payload, deadline = draft
+            if kind == "floor":
+                with db.tx() as conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO meta VALUES (?,?)",
+                        [
+                            ("floor:" + target, str(payload[0])),
+                            ("savedfloor:" + target, str(payload[0])),
+                            ("currency:" + target, payload[1]),
+                        ],
+                    )
+                return self.page("limit:" + target)
             if kind == "upnew":
                 section, template, currency = target
                 added = publishing.enqueue(db, section, template, payload, currency)
@@ -753,7 +882,60 @@ class Dashboard:
             if not self.c["panels"]:
                 text += "\nДобавьте ключи поставщиков в config.toml на VPS."
             for name in self.c["panels"]:
-                row(btn(name, "balance:" + name))
+                row(
+                    btn(name, "balance:" + name),
+                    btn(
+                        "Лимит · "
+                        + ("вкл" if int(db.get("floor:" + name, 0)) else "выкл"),
+                        "limit:" + name,
+                    ),
+                )
+        elif (
+            action in ("limit", "limitset", "limitoff", "limiton", "limitask")
+            and arg in self.c["panels"]
+        ):
+            value = int(db.get("savedfloor:" + arg, 0))
+            currency = db.get("currency:" + arg)
+            if action == "limitoff":
+                db.set("floor:" + arg, 0)
+            if action == "limiton" and value:
+                db.set("floor:" + arg, value)
+            active = int(db.get("floor:" + arg, 0))
+            text = f"<b>{escape(arg)} · Остаток на панели</b>\nЛимит " + (
+                "включён" if active else "выключен"
+            )
+            if value:
+                text += f" · {finance.money(value)} {currency}"
+            text += "\n\nЕсли после закупки останется меньше, бот остановит заказ для проверки."
+            if action == "limitset":
+                text += (
+                    "\n\nВведите сумму и валюту кошелька. Пример · <code>500 RUB</code>"
+                )
+                self.pending = ("floor", arg, monotonic() + 300)
+            elif action == "limitask":
+                text += "\n\nОтключить проверку остатка для следующих закупок?"
+                row(
+                    btn("Отключить", "limitoff:" + arg, "danger"),
+                    btn("Отмена", "limit:" + arg),
+                )
+            else:
+                row(
+                    btn(
+                        "Изменить сумму" if value else "Задать лимит",
+                        "limitset:" + arg,
+                        "primary",
+                    )
+                )
+                if active:
+                    row(btn("Отключить лимит", "limitask:" + arg))
+                elif value:
+                    row(btn("Включить снова", "limiton:" + arg, "success"))
+            row(btn("‹ Панели", "panels"))
+        elif action == "balance" and arg == "reloadly":
+            panel = self.c["panels"][arg]
+            wallet = supplier.client(panel)("/accounts/balance")
+            text = f"<b>Reloadly · {panel['mode']}</b>\n{escape(str(wallet['balance']))} {escape(wallet['currencyCode'])}"
+            row(btn("‹ Панели", "panels"))
         elif action == "balance" and arg == "kosell":
             panel = self.c["panels"][arg]
             data = kosell.call(panel, "account/balance")
@@ -878,7 +1060,9 @@ class Dashboard:
             row(btn("‹ Заказы", "orders"))
         else:
             raise ValueError
-        if action in (
+        if self.chat_only:
+            row(btn("↻ Все чаты", "inbox"))
+        elif action in (
             "enable",
             "disable",
             "automation",

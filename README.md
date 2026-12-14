@@ -148,3 +148,17 @@ Pulse проверяет оплату, продавца, покупателя и
 - [Участники и зависимости](CONTRIBUTORS.md)
 
 Используйте только разрешённые в вашей категории товары и услуги. Проверьте ограничения FunPay на спам, накрутку отзывов, продажу способов накрутки и автоматическую выдачу. Проект не связан с администрацией FunPay. Поднятие лотов не гарантирует заказов.
+
+## Автообновление на VPS
+
+Сначала настройте [ключ чтения и доступ к приватному репозиторию](docs/deploy.md). После установки Pulse включите таймер.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now pulse-update.timer
+sudo systemctl list-timers pulse-update.timer
+sudo systemctl start pulse-update.service
+sudo journalctl -u pulse-update.service -n 25 --no-pager
+```
+
+В GitHub Actions выберите Deploy to VPS → Run workflow → main. Таймер проверяет одобренную версию примерно раз в десять минут. При активной автоматизации установка откладывается. После обновления проверьте раздел «Система» и запустите выдачи. Отключение таймера выполняется через `sudo systemctl disable --now pulse-update.timer`.

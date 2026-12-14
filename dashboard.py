@@ -1,10 +1,15 @@
 import json
 from datetime import UTC, datetime
 from html import escape
+from pathlib import Path
 from secrets import token_hex
 from time import monotonic
 
-from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+from telebot.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputProfilePhotoStatic,
+)
 
 import catalog
 import finance
@@ -150,6 +155,8 @@ class Dashboard:
         if not pending or m.text.startswith("/") or pending[2] < monotonic():
             section = {
                 "/pause": "off",
+                "/help": "help",
+                "/settings": "settings",
                 "/orders": "orders",
                 "/stock": "stock",
                 "/profit": "finance",
@@ -160,7 +167,9 @@ class Dashboard:
         kind, target, _ = pending
         token = token_hex(8)
         kb = InlineKeyboardMarkup()
-        if kind in ("upfind", "upnew"):
+        if kind in ("upfind", "upnew", "upai"):
+            if kind == "upai":
+                self.send("✨ Готовлю тексты. Пока ничего не публикую.")
             try:
                 text, payload = uploads_ui.preview(self, kind, target, m.text, kb)
             except ValueError as exc:
@@ -207,16 +216,32 @@ class Dashboard:
                 self.send("Не удалось удалить сообщение с кодами. Удалите его вручную.")
             lines = [s.strip() for s in m.text.splitlines() if s.strip()]
             if not lines or any(len(s) > 500 for s in lines):
-                return self.send("Нужны непустые строки до 500 символов.")
+                self.pending = pending
+                return self.send(
+                    "Пришлите коды ещё раз. Один код на строку, до 500 символов."
+                )
             text = f"📦 Склад <b>{target}</b>   ·   строк {len(lines)}\nДубликаты будут пропущены."
             payload = lines
         else:
             if not m.text.strip() or len(m.text) > 1000:
-                return self.send("Нужен ответ до 1000 символов.")
+                self.pending = pending
+                return self.send(
+                    "Сократите ответ до 1000 символов и отправьте ещё раз."
+                )
             text = f"Ответ для <b>{escape(target.name)}</b>\n\n{escape(m.text)}"
             payload = m.text
+        if kind == "upai":
+            kind = "upnew"
+            kb.row(btn("Изменить исходные данные", f"upai:{target[0]}:{target[1]}"))
         self.draft = (token, kind, target, payload, monotonic() + 300)
-        kb.row(btn("Подтвердить", "commit:" + token, "success"), btn("Отмена", "home"))
+        label = {
+            "reply": "Отправить",
+            "add": "Пополнить",
+            "upnew": "В очередь",
+            "expenses": "Сохранить",
+            "pricing": "Сохранить",
+        }[kind]
+        kb.row(btn(label, "commit:" + token, "success"), btn("Отмена", "home"))
         self.send(text, kb)
 
     def callback(self, q):
@@ -239,6 +264,82 @@ class Dashboard:
         except Exception as e:
             if "message is not modified" not in str(e):
                 self.send("Не удалось открыть раздел. Вернитесь в меню через /start.")
+
+    def home(self):
+        db = self.db
+        kb = InlineKeyboardMarkup()
+        row = kb.row
+        running = db.get("run") == "1"
+        sync = db.get("sync")
+        clock = now()
+        until = int(db.get("fp_after", 0))
+        stale = not sync or clock - int(sync) > 3 * self.c["interval"]
+        counts = dict(db.rows("SELECT state,count(*) FROM sales GROUP BY state"))
+        needs = sum(counts.get(k, 0) for k in ("review", "unknown", "empty"))
+        today = db.rows(
+            "SELECT currency,count(*),sum(price) FROM sales WHERE state='done' AND created>=? GROUP BY currency ORDER BY currency",
+            clock // 86400 * 86400,
+        )
+        sales = "  ·  ".join(
+            f"{total:,.2f} {escape(cur)}".replace(",", " ") for cur, _, total in today
+        )
+        mode = "🟢 Работает" if running else "⏸ На паузе"
+        if running and (stale or db.get("error") or until > clock):
+            mode = "🟠 Ждём FunPay"
+        lines = [
+            f"<b>◆  PULSE</b>   ·   {mode}",
+            "",
+            f"<b>Сегодня · UTC</b>   /   Выдано заказов · {sum(n for _, n, _ in today)}",
+            f"Выручка   <b>{sales or '—'}</b>",
+            f"В очереди · {counts.get('new', 0)}   /   У поставщика · {counts.get('panel', 0)}",
+        ]
+        if counts.get("sending"):
+            lines.append(f"Идёт выдача · {counts['sending']}")
+        uploads = db.rows(
+            "SELECT count(*) FROM uploads WHERE state IN ('queued','probe','verify')"
+        )[0][0]
+        if uploads:
+            lines.append(f"Лотов на публикации и сверке · {uploads}")
+        lines.append("")
+        if until > clock:
+            lines.append(
+                f"⏳ Запросы приостановлены до {stamp(until)} UTC. Продолжу автоматически."
+            )
+            row(btn("Проверить связь", "status"))
+        elif db.get("error") or stale and sync:
+            lines.append("⚠️ Данные устарели. Проверьте подключение к FunPay.")
+            row(btn("Диагностика", "status", "primary"))
+        elif not sync:
+            lines.append(
+                "Подключаюсь к FunPay. Заказы, оплаченные до подключения, нужно проверить вручную."
+            )
+            row(btn("Состояние подключения", "status"))
+        else:
+            lines.append(f"Синхронизация · {stamp(sync)} UTC")
+            if not running and not catalog.products(self.c, db):
+                lines.append("Для автовыдачи выберите лот и привяжите склад.")
+        if needs:
+            row(btn(f"🔎 Проверить заказы · {needs}", "attention", "primary"))
+        if db.get("alert_failed"):
+            lines.append(
+                "⚠️ Сбой уведомления · " + stamp(db.get("alert_failed")) + " UTC"
+            )
+            row(btn("Отметить сбой прочитанным", "ack"))
+        unread = len(self.inbox.chats)
+        row(
+            btn("🧾 Заказы", "orders"),
+            btn("💬 Входящие" + (f" · {unread}" if unread else ""), "inbox"),
+        )
+        row(btn("📦 Склад", "stock"), btn("↗ Лоты", "lots"))
+        row(btn("💰 Финансы", "finance"), btn("📤 Публикации", "uploads"))
+        row(btn("⚙ Настройки", "settings"), btn("❔ Помощь", "help"))
+        row(
+            btn("Ⅱ Пауза", "off", "danger")
+            if running
+            else btn("Запустить", "confirm", "success"),
+            btn("↻ Обновить", "home"),
+        )
+        return "\n".join(lines), kb
 
     def page(self, key):
         kb = InlineKeyboardMarkup()
@@ -267,53 +368,47 @@ class Dashboard:
                 btn("‹ Витрина", "lots")
             )
         if action == "home":
-            run = db.get("run") == "1"
-            counts = {
-                r[0]: r[1]
-                for r in db.rows("SELECT state,count(*) FROM sales GROUP BY state")
-            }
-            needs = sum(counts.get(k, 0) for k in ("review", "unknown", "empty"))
-            text = "<b>◆  PULSE</b>   /   FUNPAY\n" + (
-                "🟢  Автоматизация включена" if run else "⏸  Автоматизация на паузе"
+            return self.home()
+        if action == "settings":
+            text = "<b>⚙ Настройки магазина</b>\nВыберите, как отвечать покупателям и о чём сообщать вам."
+            row(btn("🤖 Автоответы", "automation"), btn("🔔 Уведомления", "notices"))
+            row(btn("🔌 Панели", "panels"), btn("🛠 Система", "status"))
+            row(btn("Поднятие лотов", "boost"))
+            row(btn("◆ Оформить бота", "brand"))
+        elif action == "brand":
+            text = "<b>◆  Pulse · FunPay</b>\n\nЗаменить имя бота, аватар и описания профиля? Их увидят все пользователи. Адрес @username сохранится.\n\n<i>Заказы, склад и прибыль вашего магазина FunPay в Telegram.</i>"
+            row(
+                btn("Применить Pulse", "applybrand", "primary"),
+                btn("Отмена", "settings"),
             )
-            text += f"\n\n<b>{counts.get('new', 0)}</b> в очереди   ·   <b>{needs}</b> проверить\n<b>{counts.get('done', 0)}</b> выполнено   ·   <b>{counts.get('panel', 0)}</b> у поставщика"
-            pending_uploads = db.rows(
-                "SELECT count(*) FROM uploads WHERE state IN ('queued','probe','verify')"
-            )[0][0]
-            if pending_uploads:
-                text += f"\n<b>{pending_uploads}</b> лотов ждут публикации или сверки"
-            text += f"\n\nОбновлено  <code>{stamp(db.get('sync'))}</code> UTC"
-            if not db.get("sync"):
-                text += (
-                    "\n\nПервый шаг · дождитесь связи с FunPay, затем откройте «Лоты»."
+        elif action == "applybrand":
+            try:
+                with (Path(__file__).parent / "docs" / "avatar.jpg").open(
+                    "rb"
+                ) as photo:
+                    self.bot.set_my_profile_photo(InputProfilePhotoStatic(photo))
+                self.bot.set_my_name("Pulse · FunPay")
+                self.bot.set_my_short_description(
+                    "Заказы, склад и прибыль вашего магазина FunPay в Telegram."
                 )
-            elif not catalog.products(self.c, db) and not run:
-                text += "\n\nНастройка · откройте «Лоты», чтобы привязать первый склад."
-            if db.get("error"):
-                text += "\n⚠️ FunPay недоступен. Проверьте авторизацию и сеть."
-            if db.get("alert_failed"):
-                text += "\n⚠️ Сбой уведомления " + stamp(db.get("alert_failed"))
-                row(btn("Отметить сбой прочитанным", "ack"))
-            row(
-                btn(f"🔎 Проверить · {needs}", "attention", "primary"),
-                btn("🧾 Заказы", "orders"),
+                self.bot.set_my_description(
+                    "◆  Pulse для FunPay\n\nУправляйте выдачей, следите за остатками и публикуйте лоты из Telegram.\n\nДоступ открыт только владельцу магазина. Нажмите «Запустить», чтобы открыть панель."
+                )
+                text = "✓ Профиль Pulse обновлён."
+            except Exception:
+                text = "Telegram не подтвердил все изменения. Проверьте профиль перед повтором."
+            row(btn("‹ Настройки", "settings"))
+        elif action == "help":
+            text = (
+                "<b>◆  Первая продажа</b>\n\n"
+                "<b>1. Проверьте магазин</b>\nСверьте ID в «Системе». Уже оплаченные при первом подключении заказы обработайте вручную.\n\n"
+                "<b>2. Подготовьте товар</b>\nНа паузе выберите «Лоты» → лот → «Привязать склад». Отключите встроенную выдачу FunPay. Загрузите по одному коду на строку.\n\n"
+                "<b>3. Проверьте очередь</b>\nОтметьте выданное вручную. На главной нажмите «Запустить» → «Включить».\n\n"
+                "Для срочной остановки отправьте /pause. Уже отправленные запросы могут завершиться."
             )
-            row(btn("📦 Склад", "stock"), btn("↗ Лоты", "lots"))
-            row(btn("🤖 Автоответы", "automation"), btn("📤 Публикации", "uploads"))
-            row(btn("🔔 Уведомления", "notices"), btn("💰 Финансы", "finance"))
-            row(btn("📊 Отчёт", "stats"), btn("🔌 Панели", "panels"))
-            row(
-                btn(f"💬 Входящие · {len(self.inbox.chats)}", "inbox"),
-                btn("⚙ Система", "status"),
-            )
-            row(
-                btn("Пауза", "off", "danger")
-                if run
-                else btn("Запустить", "confirm", "success"),
-                btn("↻ Обновить", "home"),
-            )
-            return text, kb
-        if action == "confirm":
+            row(btn("Система", "status"), btn("Лоты", "lots"))
+            row(btn("Склад", "stock"), btn("Заказы", "orders"))
+        elif action == "confirm":
             text = "<b>Запустить автоматизацию?</b>\nБот обработает очередь, включая продажи за время паузы. Возможны списания у поставщиков. Сначала проверьте заказы."
             if db.get("publish") == "1":
                 text += "\n📤 Возобновится публикация лотов."
@@ -355,7 +450,7 @@ class Dashboard:
                 row(btn("‹ Назад", f"finance:{days}:{offset - 6}"))
             if more:
                 row(btn("Дальше ›", f"finance:{days}:{offset + 6}"))
-            row(btn("Вывод средств", "payout"))
+            row(btn("📊 Отчёт по выдачам", "stats"), btn("Вывод средств", "payout"))
         elif action in ("payout", "freeze"):
             if action == "freeze":
                 db.set("payout_pause", 1)
@@ -426,9 +521,15 @@ class Dashboard:
                 )
         elif action == "status":
             text = f"<b>Система</b>   /   UTC\nFunPay ID  ·  {db.get('account', '—')}\nИнтервал  ·  {self.c['interval']} с\nЗаказы  ·  {stamp(db.get('sync'))}\nВитрина  ·  {stamp(db.get('catalog'))}\nЧаты  ·  {stamp(db.get('inbox_sync'))}"
-            for name in ("error", "catalog_error", "inbox_error", "review_error"):
+            for name, label in {
+                "error": "Заказы",
+                "catalog_error": "Витрина",
+                "inbox_error": "Чаты",
+                "review_error": "Отзывы",
+                "refund_error": "Возвраты",
+            }.items():
                 if db.get(name):
-                    text += f"\n⚠️ {name}  ·  {escape(db.get(name))}"
+                    text += f"\n⚠️ {label}  ·  {escape(db.get(name))}"
             text += f"\nЗапросов FunPay с начала часа · {db.get('calls:' + str(now() // 3600), 0)}"
             if int(db.get("fp_after", 0)) > now():
                 text += "\nПауза FunPay до " + stamp(db.get("fp_after")) + " UTC"
@@ -436,7 +537,10 @@ class Dashboard:
         elif action == "inbox":
             text = "<b>💬 Входящие</b>\nПоследние непрочитанные сообщения из личных чатов. Превью до 250 символов."
             if db.get("inbox") == "1":
-                row(btn("Выключить уведомления и ответы", "mute"))
+                if not self.inbox.chats:
+                    text += "\n\nНепрочитанных диалогов пока нет."
+                row(btn("Выключить входящие", "mute"))
+                row(btn("Автоответы", "automation"), btn("Уведомления", "notices"))
                 for msg in list(self.inbox.chats.values())[:20]:
                     row(btn(f"{msg.name}  ·  {msg.text[:25]}", "chat:" + msg.key))
             else:
@@ -487,6 +591,13 @@ class Dashboard:
             elif kind == "add":
                 added = db.add(target, payload)
                 text = f"📦 <b>{target}</b>   ·   +{added}   ·   доступно {db.count(target)}"
+                if db.rows(
+                    "SELECT 1 FROM sales WHERE sku=? AND state='empty' LIMIT 1", target
+                ):
+                    text += (
+                        "\nЕсть заказы без товара. Проверьте их и верните в очередь."
+                    )
+                    row(btn("Проверить заказы", "attention", "primary"))
                 row(btn("‹ Склад", "stock"))
             elif db.get("run") != "1" or self.inbox.chats.get(target.key) != target:
                 text = "Переписка изменилась или бот на паузе. Ответ отменён."
@@ -539,8 +650,10 @@ class Dashboard:
         elif action in ("detach", "remove"):
             if action == "detach":
                 text = f"Снять привязку {escape(arg)}? История сохранится."
-                row(btn("Настроить расходы", "pricing:" + arg))
-                row(btn("Снять привязку", "remove:" + arg, "danger"))
+                row(
+                    btn("Снять привязку", "remove:" + arg, "danger"),
+                    btn("Отмена", "item:" + arg),
+                )
             else:
                 text = (
                     "Привязка снята."
@@ -552,7 +665,7 @@ class Dashboard:
             offset = int(arg or 0)
             if action == "stock":
                 items = list(catalog.products(self.c, db).items())
-                text = "<b>📦  Склад</b>\nВыберите товар для пополнения. 🟠 — низкий остаток."
+                text = "<b>📦  Склад</b>\nВыберите товар, чтобы пополнить запас.\n🔴 Нет товара   ·   🟠 Мало   ·   🟢 В наличии"
                 for sku, p in items[offset : offset + 7]:
                     if "panel" in p:
                         text += f"\n🔌 {sku} → {escape(p['panel'])}"
@@ -566,8 +679,8 @@ class Dashboard:
                         n = db.count(sku)
                         row(
                             btn(
-                                f"{'🟠' if n <= p.get('low', 3) else '🟢'} {sku}   ·   {n} шт.   ＋",
-                                "add:" + sku,
+                                f"{'🔴' if not n else '🟠' if n <= p.get('low', 3) else '🟢'} {n} шт. · {p['title'][:24]}{'…' if len(p['title']) > 24 else ''}",
+                                "item:" + sku,
                             )
                         )
             elif action == "lots":
@@ -599,8 +712,26 @@ class Dashboard:
                 )
                 for r in items[:7]:
                     row(btn(f"#{r['id']}  ·  {LABELS[r['state']]}", "sale:" + r["id"]))
-            if not items:
-                text += "\n\nЗдесь пока пусто."
+            if not items and not offset:
+                text += (
+                    "\n\n"
+                    + {
+                        "stock": "Пока нет товаров. Выберите лот и привяжите его к складу на паузе.",
+                        "lots": "Нет доступных лотов. Дождитесь загрузки витрины или создайте объявление.",
+                        "orders": "Заказов пока нет. После синхронизации здесь появятся оплаченные сделки.",
+                        "attention": "Всё проверено. Сейчас нет заказов, требующих решения.",
+                    }[action]
+                )
+                if action == "stock":
+                    row(btn("Выбрать лот", "lots", "primary"))
+                if action == "lots":
+                    row(btn("Создать лоты", "uploads"))
+            if action == "orders" and db.rows(
+                "SELECT 1 FROM sales WHERE " + ATTENTION + " LIMIT 1"
+            ):
+                row(btn("Только требующие проверки", "attention"))
+            elif action == "attention":
+                row(btn("Все заказы", "orders"))
             nav = []
             if offset:
                 nav.append(btn("‹ Назад", f"{action}:{offset - 7}"))
@@ -652,6 +783,7 @@ class Dashboard:
                     for d, label in ((1, "Сегодня"), (7, "7 дней"), (30, "30 дней"))
                 )
             )
+            row(btn("‹ Финансы", "finance"))
         elif action == "pricing":
             p = catalog.products(self.c, db)[arg]
             if not p.get("source"):
@@ -659,15 +791,28 @@ class Dashboard:
             self.pending = ("pricing", arg, monotonic() + 300)
             text = f"<b>{escape(arg)} · Расходы</b>\nПроцент комиссии, закупка за единицу и валюта. Например <code>5;40;RUB</code>. Если продажа уже за вычетом комиссии, введите 0 первым числом."
             row(btn("‹ Склад", "stock"))
-        elif action == "add":
-            p = catalog.products(self.c, db)[arg]
-            if "panel" in p:
-                raise ValueError
-            if p.get("source"):
-                row(btn("Настроить расходы", "pricing:" + arg))
-                row(btn("Снять привязку", "detach:" + arg))
-            self.pending = ("add", arg, monotonic() + 300)
-            text = f"<b>＋  {escape(p['title'])}</b>\nПришлите коды одним сообщением, каждый с новой строки. Дубликаты пропущу. Для отмены вернитесь в меню."
+        elif action in ("item", "add"):
+            p = catalog.products(self.c, db).get(arg)
+            if not p or "panel" in p:
+                return "Товар больше не доступен для пополнения.", kb.row(
+                    btn("‹ Склад", "stock")
+                )
+            text = f"<b>📦 {escape(p['title'][:180])}</b>\n<code>{escape(arg)}</code>   ·   Доступно {db.count(arg)} шт."
+            if action == "item":
+                text += f"\nПредупредить при остатке {p.get('low', 3)} шт."
+                if p.get("source"):
+                    text += f"\nЛот #{p['source']}   ·   Автоскрытие " + (
+                        "вкл." if p.get("lot") else "выкл."
+                    )
+                row(btn("＋ Пополнить", "add:" + arg, "primary"))
+                if p.get("source"):
+                    row(btn("Настроить расходы", "pricing:" + arg))
+                    row(btn("Снять привязку", "detach:" + arg))
+                row(btn("‹ Склад", "stock"))
+            else:
+                self.pending = ("add", arg, monotonic() + 300)
+                text += "\n\nПришлите коды одним сообщением в течение 5 минут. Один код на строку. Перед сохранением покажу количество. Дубликаты пропущу."
+                row(btn("Отмена", "item:" + arg))
         elif action in ("sale", "queue", "manual", "ask"):
             if action == "queue":
                 db.rows(
@@ -681,6 +826,17 @@ class Dashboard:
                 )
             r = db.rows("SELECT * FROM sales WHERE id=?", arg)[0]
             text = f"<b>#{escape(arg)}   ·   {LABELS[r['state']]}</b>\n{escape((r['title'] or 'Без названия')[:300])}\n\n{r['price']} {escape(r['currency'])}   ·   {stamp(r['created'])} UTC\n{escape(r['note'])}"
+            hint = {
+                "empty": "Пополните запас. Затем откройте заказ и верните его в очередь.",
+                "unknown": "Не отправляйте товар повторно. Сначала сверьте чат и списания поставщика. Резерв сохранён.",
+                "review": "Сверьте оплату, количество и правило выдачи. Возвращайте в очередь только после исправления.",
+                "old": "Заказ уже был оплачен при первом подключении. Проверьте его вручную.",
+                "panel": "Заказ передан поставщику. Бот проверит статус автоматически.",
+            }.get(r["state"])
+            if hint:
+                text += "\n\n" + hint
+            if action == "ask":
+                text += "\n\n<b>Закрыть заказ в боте?</b> Автовыдачи больше не будет. Статус на FunPay не изменится."
             if r["external"]:
                 text += (
                     f"\nПоставщик · {escape(r['provider'])} #{escape(r['external'])}"
@@ -707,7 +863,9 @@ class Dashboard:
                             f"\nПрибыль {finance.money(gross - fee - cost - refund)}"
                         )
                 row(btn("Уточнить расходы", "expenses:" + arg))
-            if r["state"] in ("review", "empty"):
+            if action != "ask" and r["state"] in ("review", "empty"):
+                if r["state"] == "empty" and r["sku"]:
+                    row(btn("Пополнить запас", "add:" + r["sku"], "primary"))
                 row(btn("Вернуть в очередь", "queue:" + arg))
             if r["state"] in ("new", "empty", "review", "unknown"):
                 row(
@@ -715,8 +873,23 @@ class Dashboard:
                     if action == "ask"
                     else btn("Решено вручную", "ask:" + arg)
                 )
+            if action == "ask":
+                row(btn("Отмена", "sale:" + arg))
             row(btn("‹ Заказы", "orders"))
         else:
             raise ValueError
-        row(btn("⌂  Главное меню", "home"))
+        if action in (
+            "enable",
+            "disable",
+            "automation",
+            "notices",
+            "alerton",
+            "alertoff",
+            "panels",
+            "status",
+            "boost",
+        ):
+            row(btn("‹ Настройки", "settings"), btn("⌂ Главное меню", "home"))
+        else:
+            row(btn("⌂ Главное меню", "home"))
         return text, kb

@@ -27,26 +27,29 @@
  <g transform="translate(696 24)">
   <rect x="7" y="8" width="390" height="384" rx="25" fill="#020b17" opacity=".42"/>
   <rect width="390" height="384" rx="25" fill="#0b1727" stroke="#59839c"/>
-  <rect x="17" y="17" width="356" height="127" rx="14" fill="#182c40"/>
-  <text x="35" y="46" font-weight="bold" font-size="16">◆  PULSE   /   FUNPAY</text>
-  <circle cx="41" cy="69" r="5" fill="#58e8b3"/>
-  <text x="54" y="74" font-size="14" fill="#75f4c9">Автоматизация включена</text>
-  <g font-size="14" fill="#e1edfc"><text x="35" y="103">3 в очереди   ·   1 проверить</text><text x="35" y="125">84 выполнено   ·   2 у поставщика</text></g>
-  <g transform="translate(17 153)" font-size="14" text-anchor="middle" font-weight="bold">
-   <rect y="0" width="172" height="26" rx="7" fill="#3478cc"/><use href="#key" x="184" y="0"/>
-   <text x="86" y="18">Проверить · 1</text><text x="270" y="18">Заказы</text>
+  <rect x="17" y="17" width="356" height="154" rx="14" fill="#182c40"/>
+  <text x="35" y="45" font-weight="bold" font-size="16">◆  PULSE</text>
+  <circle cx="270" cy="40" r="4" fill="#58e8b3"/>
+  <text x="282" y="45" font-size="14" fill="#75f4c9">Работает</text>
+  <g font-size="14" fill="#e1edfc">
+   <text x="35" y="74">Сегодня · UTC    /    Выдано заказов · 12</text>
+   <text x="35" y="98">Выручка   <tspan fill="#7cf7db" font-size="18" font-weight="bold">4 280.00 RUB</tspan></text>
+   <text x="35" y="121">В очереди · 3    /    У поставщика · 2</text>
+   <text x="35" y="151" fill="#adbed7" font-size="13">Синхронизация · 14.12 · 13:15 UTC</text>
+  </g>
+  <g transform="translate(17 181)" font-size="14" text-anchor="middle" font-weight="bold">
+   <rect width="356" height="26" rx="7" fill="#3478cc"/>
+   <text x="178" y="18">Проверить заказы · 1</text>
    <rect y="31" width="172" height="26" rx="7" fill="#263e56"/><use href="#key" x="184" y="31"/>
-   <text x="86" y="49">Склад</text><text x="270" y="49">↗ Лоты</text>
+   <text x="86" y="49">Заказы</text><text x="270" y="49">Входящие · 4</text>
    <rect y="62" width="172" height="26" rx="7" fill="#263e56"/><use href="#key" x="184" y="62"/>
-   <text x="86" y="80">Автоответы</text><text x="270" y="80">Публикации</text>
+   <text x="86" y="80">Склад</text><text x="270" y="80">↗ Лоты</text>
    <rect y="93" width="172" height="26" rx="7" fill="#263e56"/><use href="#key" x="184" y="93"/>
-   <text x="86" y="111">Уведомления</text><text x="270" y="111">Финансы</text>
+   <text x="86" y="111">Финансы</text><text x="270" y="111">Публикации</text>
    <rect y="124" width="172" height="26" rx="7" fill="#263e56"/><use href="#key" x="184" y="124"/>
-   <text x="86" y="142">Отчёт</text><text x="270" y="142">Панели</text>
-   <rect y="155" width="172" height="26" rx="7" fill="#263e56"/><use href="#key" x="184" y="155"/>
-   <text x="86" y="173">Входящие · 4</text><text x="270" y="173">Система</text>
-   <rect y="186" width="172" height="26" rx="7" fill="#763849"/><use href="#key" x="184" y="186"/>
-   <text x="86" y="204">Пауза</text><text x="270" y="204">↻ Обновить</text>
+   <text x="86" y="142">Настройки</text><text x="270" y="142">Помощь</text>
+   <rect y="155" width="172" height="26" rx="7" fill="#763849"/><use href="#key" x="184" y="155"/>
+   <text x="86" y="173">Ⅱ Пауза</text><text x="270" y="173">↻ Обновить</text>
   </g>
  </g>
 </g>

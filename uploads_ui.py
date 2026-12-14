@@ -6,6 +6,7 @@ from time import monotonic
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import listing_ai
 import publishing as pub
 from shop import now
 
@@ -15,6 +16,7 @@ ACTIONS = {
     "upstop",
     "upfind",
     "upnew",
+    "upai",
     "uprow",
     "upretry",
     "upcancel",
@@ -42,6 +44,10 @@ def preview(ui, kind, target, raw, kb):
             None,
         )
     section, template, currency = target
+    if kind == "upai":
+        return listing_ai.generate(
+            ui.c["assistant"], ui.db, ui.sections[section], raw, currency
+        )
     items = pub.parse(raw)
     text = f"<b>Проверка партии · {len(items)} шт.</b>\n{escape(ui.sections[section])} · {section}\nШаблон · {template or 'форма раздела'}\nЦены продавца в {currency}"
     for title, price, qty, _ in items[:5]:
@@ -108,14 +114,32 @@ def page(ui, action, arg):
     elif action == "upfind":
         ui.pending = ("upfind", None, monotonic() + 300)
         text = "<b>Поиск раздела</b>\nПришлите ID раздела, часть названия игры или услуги. Если раздел требует особые параметры, выберите существующий лот как шаблон."
-    elif action == "upnew":
+    elif action in ("upnew", "upai"):
         section, template = map(int, arg.split(":"))
         if section not in ui.sections or ui.currency not in ("RUB", "USD", "EUR"):
             return "Дождитесь актуального каталога и проверьте валюту.", kb.row(
                 btn("‹ Назад", "uploads")
             )
-        ui.pending = ("upnew", (section, template, ui.currency), monotonic() + 300)
-        text = f"<b>{escape(ui.sections[section])} · {section}</b>\nШаблон · {template or 'форма раздела'}\n\nПришлите текст или CSV в UTF-8 без заголовка. До 500 строк. Цена в {ui.currency}.\n\n<code>Название;Цена;Количество;Описание</code>\n\nНе добавляйте пароли или товары для выдачи. Проверьте правила раздела."
+        header = f"<b>{escape(ui.sections[section])} · {section}</b>\nШаблон · {template or 'форма раздела'}"
+        ui.pending = (action, (section, template, ui.currency), monotonic() + 300)
+        if action == "upai":
+            if not ui.c.get("assistant"):
+                ui.pending = None
+                return (
+                    "Добавьте ключи OpenAI в [assistant] на VPS. Для ручной загрузки ключ не нужен.",
+                    kb.row(btn("‹ Ручная загрузка", "upnew:" + arg)),
+                )
+            text = (
+                header
+                + f"\n\n<b>✨ Написать с ИИ</b>\nЦена в {ui.currency}, остаток и факты о товаре. До 5 строк за один запрос.\n\n<code>120;3;Обучение игре, 30 минут, разбор одной партии</code>\n\nРаздел и факты уйдут в OpenAI. Запрос платный. Не вводите секреты. Перед публикацией покажу все тексты."
+            )
+            row(btn("‹ Ручная загрузка", "upnew:" + arg))
+        else:
+            text = (
+                header
+                + f"\n\nВыберите ИИ для подготовки текста или пришлите готовые лоты текстом или CSV в UTF-8 без заголовка. До 500 строк. Цена в {ui.currency}.\n\n<code>Название;Цена;Количество;Описание</code>\n\nНе добавляйте пароли или товары для выдачи. Проверьте правила раздела."
+            )
+            row(btn("✨ Написать с ИИ", "upai:" + arg, "primary"))
         row(
             InlineKeyboardButton(
                 "Раздел FunPay ↗", url=f"https://funpay.com/lots/{section}/trade"
